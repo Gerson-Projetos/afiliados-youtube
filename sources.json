@@ -1,0 +1,42 @@
+{
+  "sources": [
+    {
+      "name": "hardmob_promocoes_rss",
+      "type": "rss",
+      "url": "https://www.hardmob.com.br/external.php?type=RSS2&forumids=407",
+      "enabled": true,
+      "max_items": 25
+    },
+    {
+      "name": "adrenaline_ofertas_rss",
+      "type": "rss",
+      "url": "https://www.adrenaline.com.br/feed/",
+      "enabled": false,
+      "max_items": 20
+    },
+    {
+      "name": "exemplo_json_api_hardware",
+      "type": "json_api",
+      "url": "https://api.exemplo-ofertas.com.br/v1/deals",
+      "enabled": false,
+      "method": "GET",
+      "params": {
+        "category": "hardware",
+        "limit": 20
+      },
+      "items_path": "data.offers",
+      "price_in_cents": false,
+      "mapping": {
+        "title": "title",
+        "url": "product_url",
+        "price": "price.current",
+        "old_price": "price.previous",
+        "store": "merchant.name",
+        "coupon": "coupon_code",
+        "image_url": "thumbnail",
+        "category": "category_name"
+      },
+      "max_items": 20
+    }
+  ]
+}
