@@ -87,12 +87,29 @@ class Settings(BaseSettings):
     )
     min_hype_score: int = Field(default=6, ge=1, le=10)
 
-    # Affiliate tags / credentials
+    # Affiliate tags / credentials & strict store whitelist
+    allowed_store_domains: str = Field(
+        default="amazon.com.br,amzn.to,mercadolivre.com.br,mercadolivre.com,meli.la",
+        description="Comma-separated whitelist of allowed store and store-shortener domains.",
+    )
     amazon_affiliate_tag: str = ""
     mercadolivre_matt_tool: str = ""
     mercadolivre_matt_word: str = ""
     shopee_affiliate_id: str = ""
     shopee_sub_id: str = ""
+
+    @property
+    def allowed_store_domains_tuple(self) -> tuple[str, ...]:
+        domains: list[str] = []
+        seen: set[str] = set()
+        for raw in self.allowed_store_domains.split(","):
+            cleaned = raw.strip().lower().lstrip(".")
+            if cleaned.startswith("www."):
+                cleaned = cleaned[4:]
+            if cleaned and cleaned not in seen:
+                domains.append(cleaned)
+                seen.add(cleaned)
+        return tuple(domains)
 
     @property
     def env_rss_feed_urls(self) -> list[str]:

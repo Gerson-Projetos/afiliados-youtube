@@ -14,6 +14,7 @@ from app.collectors.base import (
     infer_store_from_url,
     parse_price_value,
 )
+from app.collectors.url_resolver import extract_and_resolve_store_url
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def _extract_dot_path(payload: Any, path: str | None) -> Any:
 
 
 class JsonApiCollector(BaseCollector):
-    """Generic async collector for public JSON/REST deal listing endpoints."""
+    """Generic async collector for public JSON/REST deal listing endpoints (Amazon BR & Mercado Livre only)."""
 
     async def collect(self, client: httpx.AsyncClient) -> list[RawOffer]:
         headers = build_realistic_headers(
@@ -97,7 +98,7 @@ class JsonApiCollector(BaseCollector):
         for item in items[: self.max_items]:
             if not isinstance(item, dict):
                 continue
-            offer = self._parse_item(item, mapping)
+            offer = await self._parse_item(item, mapping, client=client, timeout=timeout)
             if offer is not None:
                 offers.append(offer)
 
@@ -111,7 +112,14 @@ class JsonApiCollector(BaseCollector):
         )
         return offers
 
-    def _parse_item(self, item: dict[str, Any], mapping: dict[str, str]) -> RawOffer | None:
+    async def _parse_item(
+        self,
+        item: dict[str, Any],
+        mapping: dict[str, str],
+        *,
+        client: httpx.AsyncClient,
+        timeout: Any,
+    ) -> RawOffer | None:
         raw_title = _extract_dot_path(item, mapping.get("title"))
         raw_url = _extract_dot_path(item, mapping.get("url"))
         raw_price = _extract_dot_path(item, mapping.get("price"))
@@ -128,6 +136,20 @@ class JsonApiCollector(BaseCollector):
         if price is None or price <= 0:
             return None
 
+        resolved_store_url = await extract_and_resolve_store_url(
+            url,
+            client,
+            self.allowed_store_domains,
+            headers=self.source.headers,
+            timeout=timeout,
+        )
+        if not resolved_store_url:
+            logger.info(
+                "Discarding JSON API item outside allowed store domains",
+                extra={"source": self.name, "title": title[:120], "url": url},
+            )
+            return None
+
         raw_old_price = _extract_dot_path(item, mapping.get("old_price"))
         old_price = parse_price_value(raw_old_price, price_in_cents=self.source.price_in_cents)
         if old_price is not None and old_price <= price:
@@ -135,9 +157,10 @@ class JsonApiCollector(BaseCollector):
 
         raw_store = _extract_dot_path(item, mapping.get("store"))
         store = (
-            str(raw_store).strip()
-            if raw_store
-            else (self.source.store or infer_store_from_url(url, fallback=self.name))
+            infer_store_from_url(resolved_store_url, fallback="")
+            or (str(raw_store).strip() if raw_store else "")
+            or self.source.store
+            or self.name
         )
 
         raw_coupon = _extract_dot_path(item, mapping.get("coupon"))
@@ -156,7 +179,7 @@ class JsonApiCollector(BaseCollector):
         return RawOffer(
             title=title[:500],
             store=store[:120],
-            original_url=url,
+            original_url=resolved_store_url,
             price=price,
             old_price=old_price,
             coupon=coupon[:100] if coupon else None,

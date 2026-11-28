@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 import feedparser
 import httpx
@@ -18,12 +18,13 @@ from app.collectors.base import (
     infer_store_from_url,
     parse_price_value,
 )
+from app.collectors.url_resolver import extract_and_resolve_store_url
 
 logger = logging.getLogger(__name__)
 
 
 class RSSCollector(BaseCollector):
-    """Collects tech/hardware offers from public RSS or Atom feeds."""
+    """Collects Amazon BR and Mercado Livre offers from public RSS/Atom feeds and aggregator articles."""
 
     async def collect(self, client: httpx.AsyncClient) -> list[RawOffer]:
         headers = build_realistic_headers(
@@ -70,10 +71,13 @@ class RSSCollector(BaseCollector):
             )
 
         offers: list[RawOffer] = []
+        discarded_non_allowed = 0
         for entry in parsed_feed.entries[: self.max_items]:
-            offer = self._parse_entry(entry)
+            offer = await self._parse_entry(entry, client=client, timeout=timeout)
             if offer is not None:
                 offers.append(offer)
+            else:
+                discarded_non_allowed += 1
 
         logger.info(
             "RSS collection finished",
@@ -81,11 +85,18 @@ class RSSCollector(BaseCollector):
                 "source": self.name,
                 "entries_seen": len(parsed_feed.entries),
                 "offers_parsed": len(offers),
+                "entries_skipped": discarded_non_allowed,
             },
         )
         return offers
 
-    def _parse_entry(self, entry: Any) -> RawOffer | None:
+    async def _parse_entry(
+        self,
+        entry: Any,
+        *,
+        client: httpx.AsyncClient,
+        timeout: Any,
+    ) -> RawOffer | None:
         raw_title = (entry.get("title") or "").strip()
         if not raw_title:
             return None
@@ -102,13 +113,7 @@ class RSSCollector(BaseCollector):
         clean_description = soup.get_text(" ", strip=True) if soup else ""
         full_text = f"{raw_title} {clean_description}".strip()
 
-        # Resolve offer link: prefer direct merchant link embedded in HTML if feed entry links to aggregator
-        entry_link = (entry.get("link") or "").strip()
-        original_url = self._extract_best_url(entry_link, soup)
-        if not original_url:
-            return None
-
-        # Price resolution: explicit RSS price tag first, then text regex extraction
+        # Price resolution first: skip non-deal news entries before fetching article pages
         price = parse_price_value(entry.get("price") or entry.get("g_price"))
         old_price = parse_price_value(entry.get("old_price") or entry.get("regular_price"))
         if price is None:
@@ -124,10 +129,40 @@ class RSSCollector(BaseCollector):
             )
             return None
 
+        entry_link = (entry.get("link") or "").strip()
+        if entry_link and self.source.base_url and not entry_link.startswith(("http://", "https://")):
+            entry_link = urljoin(self.source.base_url, entry_link)
+
+        # Extract real Amazon BR / Mercado Livre URL (from RSS HTML or by fetching the aggregator article)
+        # and follow redirects (follow_redirects=True) to obtain the clean final product URL.
+        resolved_store_url = await extract_and_resolve_store_url(
+            entry_link,
+            client,
+            self.allowed_store_domains,
+            rss_soup=soup,
+            headers=self.source.headers,
+            timeout=timeout,
+        )
+        if not resolved_store_url:
+            logger.info(
+                "Discarding RSS entry without valid Amazon BR or Mercado Livre link",
+                extra={
+                    "source": self.name,
+                    "title": raw_title[:120],
+                    "entry_link": entry_link,
+                },
+            )
+            return None
+
         coupon = extract_coupon_from_text(full_text)
         image_url = self._extract_image_url(entry, soup)
-        store_from_title = infer_store_from_title(raw_title)
-        store = self.source.store or store_from_title or infer_store_from_url(original_url, fallback=self.name)
+        # Prefer the authoritative store inferred from the final resolved store URL
+        store = (
+            infer_store_from_url(resolved_store_url, fallback="")
+            or self.source.store
+            or infer_store_from_title(raw_title)
+            or self.name
+        )
 
         raw_category: str | None = None
         tags = entry.get("tags") or []
@@ -137,7 +172,7 @@ class RSSCollector(BaseCollector):
         return RawOffer(
             title=raw_title[:500],
             store=store,
-            original_url=original_url,
+            original_url=resolved_store_url,
             price=price,
             old_price=old_price,
             coupon=coupon,
@@ -145,47 +180,6 @@ class RSSCollector(BaseCollector):
             source_name=self.name,
             raw_category=raw_category,
         )
-
-    def _extract_best_url(self, entry_link: str, soup: BeautifulSoup | None) -> str:
-        """Prefer a direct known retail URL inside HTML if the RSS entry points to an aggregator."""
-        if soup is not None:
-            known_retail_hosts = (
-                "amazon.com.br",
-                "amzn.to",
-                "kabum.com.br",
-                "pichau.com.br",
-                "terabyteshop.com.br",
-                "mercadolivre.com.br",
-                "mercadolivre.com",
-                "shopee.com.br",
-                "magazineluiza.com.br",
-                "magazinevoce.com.br",
-                "casasbahia.com.br",
-                "fastshop.com.br",
-                "aliexpress.com",
-            )
-            aggregator_deal_hosts = (
-                "ofertas.canaltech.com.br",
-            )
-            aggregator_link: str | None = None
-            for anchor in soup.find_all("a", href=True):
-                href = str(anchor["href"]).strip()
-                if not href.startswith(("http://", "https://")):
-                    continue
-                host = (urlparse(href).hostname or "").lower()
-                if any(host == d or host.endswith(f".{d}") for d in known_retail_hosts):
-                    return href
-                if any(host == d or host.endswith(f".{d}") for d in aggregator_deal_hosts) and aggregator_link is None:
-                    aggregator_link = href
-
-            if aggregator_link:
-                return aggregator_link
-
-        if entry_link:
-            if self.source.base_url and not entry_link.startswith(("http://", "https://")):
-                return urljoin(self.source.base_url, entry_link)
-            return entry_link
-        return ""
 
     @staticmethod
     def _extract_image_url(entry: Any, soup: BeautifulSoup | None) -> str | None:

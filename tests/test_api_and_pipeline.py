@@ -85,6 +85,18 @@ async def test_pipeline_fault_isolation_and_72h_price_drop_rule(tmp_path: Path) 
         original_url="https://www.amazon.com.br/dp/B000000001",
         price=49.90,
     )
+    disallowed_blog_offer = RawOffer(
+        title="Oferta Notebook no Blog Canaltech",
+        store="Canaltech",
+        original_url="https://canaltech.com.br/ofertas/notebook-barato-123/",
+        price=2499.90,
+    )
+    disallowed_kabum_offer = RawOffer(
+        title="RTX 4060 na KaBuM!",
+        store="KaBuM!",
+        original_url="https://www.kabum.com.br/produto/999999",
+        price=1799.90,
+    )
 
     fake_gemini = FakeGeminiFilter(
         settings,
@@ -104,16 +116,26 @@ async def test_pipeline_fault_isolation_and_72h_price_drop_rule(tmp_path: Path) 
         affiliate_converter=AffiliateConverter(settings),
     )
 
-    # Run 1: one failing source + one healthy source -> pipeline must succeed and isolate failure
+    # Run 1: one failing source + one healthy source with 2 allowed + 2 disallowed offers
+    # Disallowed offers (blog / KaBuM!) MUST be discarded BEFORE calling Ollama/Gemini!
     stats1 = await pipeline.run(
-        [FailingCollector("broken_feed"), StaticCollector("ok_feed", [good_offer, bad_offer])],
+        [
+            FailingCollector("broken_feed"),
+            StaticCollector(
+                "ok_feed",
+                [good_offer, bad_offer, disallowed_blog_offer, disallowed_kabum_offer],
+            ),
+        ],
         run_id="run-1",
     )
     assert stats1.sources_attempted == 2
     assert stats1.sources_failed == 1
+    assert stats1.skipped_disallowed_store == 2
     assert stats1.saved_pending == 1
     assert stats1.saved_rejected == 1
     assert len(fake_gemini.calls) == 2
+    assert disallowed_blog_offer.title not in fake_gemini.calls
+    assert disallowed_kabum_offer.title not in fake_gemini.calls
 
     # Run 2: same SSD with only 2% price drop (392.00 > 380.00) -> MUST be skipped without calling Gemini
     slightly_cheaper = RawOffer(
@@ -273,7 +295,10 @@ def test_api_endpoints_auth_ordering_and_mark_posted(tmp_path: Path) -> None:
         assert scrape_resp.status_code == 202
         assert scrape_resp.json()["sources_triggered"] == 0
 
-        # 8. Webhook / direct offer ingestion
+        # 8. Webhook / direct offer ingestion (accepts Amazon/ML, discards blog URLs before LLM)
+        fake_gemini.mapping["SSD Kingston NV3 1TB M.2 NVMe"] = GeminiFilterResult(
+            is_tech_hardware=True, category="SSD", hype_score=9, reason="Excelente NVMe"
+        )
         ingest_payload = {
             "offers": [
                 {
@@ -283,18 +308,25 @@ def test_api_endpoints_auth_ordering_and_mark_posted(tmp_path: Path) -> None:
                     "old_price": 479.90,
                     "store": "Amazon",
                     "coupon": "TECH50",
-                }
+                },
+                {
+                    "title": "Notícia de Oferta no Canaltech",
+                    "url": "https://canaltech.com.br/ofertas/ssd-kingston-nv3/",
+                    "price": 349.90,
+                },
             ]
         }
         ingest_resp = client.post("/offers/ingest", json=ingest_payload, headers=headers)
         assert ingest_resp.status_code == 200
         ingest_data = ingest_resp.json()
-        assert ingest_data["received"] == 1
+        assert ingest_data["received"] == 2
         assert ingest_data["saved_pending"] == 1
+        assert ingest_data["skipped_disallowed_store"] == 1
         assert len(ingest_data["offers"]) == 1
         saved = ingest_data["offers"][0]
         assert saved["title"] == "SSD Kingston NV3 1TB M.2 NVMe"
         assert saved["affiliate_url"] == "https://www.amazon.com.br/dp/B0DBR3DZVD?tag=tag-20"
         assert saved["status"] == "pending"
+        assert "Notícia de Oferta no Canaltech" not in fake_gemini.calls
 
     engine.dispose()

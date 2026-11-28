@@ -292,12 +292,14 @@ def create_app(
         return IngestOffersResponse(
             message=(
                 f"Ingestão concluída: {stats.saved_pending} aprovada(s), "
-                f"{stats.saved_rejected} rejeitada(s), {stats.skipped_duplicates} duplicada(s)."
+                f"{stats.saved_rejected} rejeitada(s), {stats.skipped_duplicates} duplicada(s), "
+                f"{stats.skipped_disallowed_store} descartada(s) fora da whitelist."
             ),
             received=len(payload.offers),
             saved_pending=stats.saved_pending,
             saved_rejected=stats.saved_rejected,
             skipped_duplicates=stats.skipped_duplicates,
+            skipped_disallowed_store=stats.skipped_disallowed_store,
             llm_errors=stats.llm_errors,
             offers=[OfferResponse.model_validate(o) for o in saved_offers],
         )

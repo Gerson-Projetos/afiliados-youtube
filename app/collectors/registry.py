@@ -77,6 +77,7 @@ def build_collectors(settings: Settings) -> list[BaseCollector]:
             collector_cls(
                 source=source,
                 default_max_items=settings.scrape_max_items_per_source,
+                allowed_store_domains=settings.allowed_store_domains_tuple,
             )
         )
     return collectors

@@ -10,10 +10,17 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.collectors.base import BaseCollector, RawOffer
+from app.collectors.base import BaseCollector, RawOffer, infer_store_from_url
+from app.collectors.url_resolver import finalize_allowed_store_url
 from app.config import Settings
 from app.models import Offer, OfferStatus, utc_now
-from app.services.affiliate import AffiliateConverter, generate_external_hash
+from app.services.affiliate import (
+    AffiliateConverter,
+    DisallowedStoreURLError,
+    clean_url,
+    generate_external_hash,
+    is_shortener_url,
+)
 from app.services.gemini_filter import GeminiFilterService
 
 logger = logging.getLogger(__name__)
@@ -26,6 +33,7 @@ class PipelineStats:
     sources_failed: int = 0
     raw_offers_collected: int = 0
     skipped_duplicates: int = 0
+    skipped_disallowed_store: int = 0
     llm_errors: int = 0
     saved_pending: int = 0
     saved_rejected: int = 0
@@ -67,7 +75,7 @@ def should_process_offer(
 
 
 class DealPipeline:
-    """Orchestrates collecting, deduplicating, affiliate conversion, Gemini filtering, and persistence."""
+    """Orchestrates collecting, store whitelist enforcement, deduplicating, affiliate conversion, LLM filtering, and persistence."""
 
     def __init__(
         self,
@@ -85,6 +93,43 @@ class DealPipeline:
     @property
     def is_running(self) -> bool:
         return self._lock.locked()
+
+    async def _normalize_and_validate_store_url(
+        self,
+        raw_offer: RawOffer,
+        *,
+        http_client: httpx.AsyncClient | None,
+    ) -> bool:
+        """Ensure raw_offer.original_url points to a resolved allowed final store (Amazon BR / Mercado Livre).
+
+        Returns True if valid (mutating raw_offer.original_url/store cleanly), False if disallowed.
+        """
+        url = raw_offer.original_url.strip()
+        if not url:
+            return False
+
+        # Expand allowed shortlinks (amzn.to, meli.la, /sec/) when an HTTP client is available
+        if self.affiliate_converter.is_allowed_candidate(url) and is_shortener_url(url):
+            if http_client is None:
+                return False
+            resolved = await finalize_allowed_store_url(
+                url,
+                http_client,
+                self.affiliate_converter.allowed_domains,
+            )
+            if not resolved:
+                return False
+            raw_offer.original_url = resolved
+        elif self.affiliate_converter.is_allowed_final_url(url):
+            raw_offer.original_url = clean_url(url)
+        else:
+            return False
+
+        inferred_store = infer_store_from_url(raw_offer.original_url, fallback="")
+        if inferred_store:
+            raw_offer.store = inferred_store
+
+        return self.affiliate_converter.is_allowed_final_url(raw_offer.original_url)
 
     async def run(self, collectors: list[BaseCollector], run_id: str) -> PipelineStats:
         """Execute full scrape + filter pipeline with per-source error isolation."""
@@ -120,6 +165,21 @@ class DealPipeline:
                         stats.raw_offers_collected += len(collected)
 
                         for raw_offer in collected:
+                            if not await self._normalize_and_validate_store_url(
+                                raw_offer, http_client=scrape_client
+                            ):
+                                stats.skipped_disallowed_store += 1
+                                logger.info(
+                                    "Discarding offer outside allowed store domains before LLM",
+                                    extra={
+                                        "run_id": run_id,
+                                        "source": collector.name,
+                                        "title": raw_offer.title[:120],
+                                        "url": raw_offer.original_url,
+                                    },
+                                )
+                                continue
+
                             ext_hash = generate_external_hash(
                                 raw_offer.original_url, raw_offer.title
                             )
@@ -140,7 +200,7 @@ class DealPipeline:
                             },
                         )
 
-                # Phase 2: Deduplicate, convert affiliate URLs, filter via Gemini API, persist
+                # Phase 2: Deduplicate, convert affiliate URLs, filter via LLM, persist
                 db = self.session_factory()
                 try:
                     for ext_hash, raw_offer in batch_by_hash.items():
@@ -160,6 +220,7 @@ class DealPipeline:
                     "sources_attempted": stats.sources_attempted,
                     "sources_failed": stats.sources_failed,
                     "raw_offers_collected": stats.raw_offers_collected,
+                    "skipped_disallowed_store": stats.skipped_disallowed_store,
                     "skipped_duplicates": stats.skipped_duplicates,
                     "llm_errors": stats.llm_errors,
                     "saved_pending": stats.saved_pending,
@@ -174,12 +235,41 @@ class DealPipeline:
         raw_offers: list[RawOffer],
         run_id: str = "ingest",
     ) -> tuple[PipelineStats, list[Offer]]:
-        """Directly process raw offers (from webhook / n8n / external APIs) through deduplication, AI filter and persistence."""
+        """Directly process raw offers (from webhook / n8n) through whitelist, deduplication, AI filter and persistence."""
         stats = PipelineStats(run_id=run_id, raw_offers_collected=len(raw_offers))
         db = self.session_factory()
         saved_offers: list[Offer] = []
+
+        needs_redirect_client = any(
+            self.affiliate_converter.is_allowed_candidate(o.original_url)
+            and is_shortener_url(o.original_url)
+            for o in raw_offers
+        )
+
+        http_client: httpx.AsyncClient | None = None
+        if needs_redirect_client:
+            http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self.settings.http_timeout_seconds),
+                follow_redirects=True,
+                max_redirects=self.settings.http_max_redirects,
+            )
+
         try:
             for raw_offer in raw_offers:
+                if not await self._normalize_and_validate_store_url(
+                    raw_offer, http_client=http_client
+                ):
+                    stats.skipped_disallowed_store += 1
+                    logger.info(
+                        "Discarding ingested offer outside allowed store domains before LLM",
+                        extra={
+                            "run_id": run_id,
+                            "title": raw_offer.title[:120],
+                            "url": raw_offer.original_url,
+                        },
+                    )
+                    continue
+
                 ext_hash = generate_external_hash(
                     raw_offer.original_url, raw_offer.title
                 )
@@ -192,6 +282,8 @@ class DealPipeline:
                 if offer is not None:
                     saved_offers.append(offer)
         finally:
+            if http_client is not None:
+                await http_client.aclose()
             db.close()
         return stats, saved_offers
 
@@ -203,6 +295,22 @@ class DealPipeline:
         raw_offer: RawOffer,
         stats: PipelineStats,
     ) -> Offer | None:
+        # Hard guard: convert affiliate URL FIRST and discard immediately BEFORE any LLM call
+        try:
+            affiliate_url = self.affiliate_converter.convert(raw_offer.original_url)
+        except DisallowedStoreURLError as exc:
+            stats.skipped_disallowed_store += 1
+            logger.info(
+                "Blocked non-allowed store/blog URL before LLM filtering",
+                extra={
+                    "run_id": stats.run_id,
+                    "title": raw_offer.title[:120],
+                    "url": raw_offer.original_url,
+                    "error": str(exc),
+                },
+            )
+            return None
+
         now = utc_now()
         existing = db.execute(
             select(Offer).where(Offer.external_hash == ext_hash)
@@ -226,9 +334,6 @@ class DealPipeline:
                 },
             )
             return None
-
-        # Convert affiliate link before saving
-        affiliate_url = self.affiliate_converter.convert(raw_offer.original_url)
 
         # Evaluate deal quality using configured LLM filter (Ollama with Gemini fallback)
         try:

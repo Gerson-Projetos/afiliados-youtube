@@ -13,12 +13,15 @@ Fontes Públicas (RSS / JSON APIs)
         │
         ▼  httpx (async + headers realistas) + BeautifulSoup + feedparser
   Coletores Modulares (app/collectors/)
-        │
+        │  - Whitelist estrita: ALLOWED_STORE_DOMAINS (Amazon BR + Mercado Livre)
+        │  - Acessa matéria do agregador (ex: Canaltech/Tecnoblog), extrai o 1º link
+        │    permitido e segue redirecionamentos (follow_redirects=True)
+        │  - Descarta imediatamente itens sem link Amazon/ML ANTES do LLM
         ▼  Deduplicação 72h (permite reentrada se preço cair >= 5%)
   Conversor de Afiliados (app/services/affiliate.py)
-        │  - Remove UTMs / tags de terceiros
-        │  - Amazon BR -> ?tag={AMAZON_AFFILIATE_TAG}
-        │  - Hooks prontos para Mercado Livre e Shopee
+        │  - Remove UTMs / tags de terceiros e bloqueia URLs de blogs/notícias
+        │  - Amazon BR -> canonicaliza /dp/<ASIN> + ?tag={AMAZON_AFFILIATE_TAG}
+        │  - Mercado Livre -> URL limpa do produto (ou aplica matt_tool/matt_word)
         ▼
   Filtro LLM via Google Gemini API (app/services/gemini_filter.py -> google-genai)
         │  - JSON estrito com gemini-2.5-flash (configurável via GEMINI_MODEL)
@@ -99,6 +102,7 @@ Edite o arquivo `.env` e defina pelo menos:
 - `OLLAMA_MODEL`: modelo do Ollama (padrão `qwen2.5:7b`).
 - `GEMINI_API_KEY`: sua chave da API do Google Gemini (usada se `LLM_PROVIDER=gemini` ou como fallback automático caso o Ollama falhe).
 - `GEMINI_MODEL`: modelo Gemini (padrão `gemini-2.5-flash`).
+- `ALLOWED_STORE_DOMAINS`: whitelist de domínios aceitos (padrão `amazon.com.br,amzn.to,mercadolivre.com.br,mercadolivre.com,meli.la`).
 - `AMAZON_AFFILIATE_TAG`: sua tag de associado da Amazon Brasil (ex.: `meucanaltech-20`).
 - `HD_STORAGE_PATH`: caminho no HD de 1TB (ex.: `/mnt/hd1tb/afiliados-youtube`).
 - `N8N_DOCKER_NETWORK`: nome da rede Docker externa do `n8n`.

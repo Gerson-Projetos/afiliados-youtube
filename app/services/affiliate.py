@@ -4,11 +4,30 @@ import hashlib
 import logging
 import re
 import unicodedata
+from collections.abc import Iterable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.config import Settings
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_ALLOWED_STORE_DOMAINS: tuple[str, ...] = (
+    "amazon.com.br",
+    "amzn.to",
+    "mercadolivre.com.br",
+    "mercadolivre.com",
+    "meli.la",
+)
+
+# Shortener domains that are allowed as candidate links in feeds/articles
+# but MUST be resolved via HTTP redirects to a real final store URL before monetization.
+SHORTENER_DOMAINS: frozenset[str] = frozenset({"amzn.to", "meli.la"})
+
+_SHORTENER_PATH_PREFIXES: tuple[str, ...] = (
+    "/sec/",
+    "/gp/r.html",
+    "/exec/obidos/redirect",
+)
 
 # Tracking and third-party affiliate query parameters stripped from every URL
 STRIPPED_QUERY_PARAMS: frozenset[str] = frozenset(
@@ -69,6 +88,10 @@ STRIPPED_QUERY_PARAMS: frozenset[str] = frozenset(
         "crid",
         "th",
         "psc",
+        "ie",
+        "encoding",
+        "_encoding",
+        "smid",
         # Mercado Livre tracking / affiliate params
         "matt_tool",
         "matt_word",
@@ -88,6 +111,23 @@ STRIPPED_QUERY_PARAMS: frozenset[str] = frozenset(
         "matt_target_id",
         "pdp_filters",
         "search_layout",
+        "polycard_client",
+        "wid",
+        "sid",
+        "is_advertising",
+        "backend_model",
+        "searchvariation",
+        "deal_print_id",
+        "promotion_type",
+        "c_id",
+        "c_uid",
+        "reco_item_pos",
+        "reco_backend",
+        "reco_backend_type",
+        "reco_client",
+        "reco_id",
+        "origin",
+        "quantity",
         # Shopee tracking / affiliate params
         "af_siteid",
         "af_sub_siteid",
@@ -108,22 +148,78 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
 
 
+class DisallowedStoreURLError(ValueError):
+    """Raised when a URL does not belong to an allowed final store domain."""
+
+
 def _is_stripped_param(param_name: str) -> bool:
     lowered = param_name.lower()
     return (
         lowered.startswith("utm_")
         or lowered.startswith("matt_")
+        or lowered.startswith("pd_rd_")
+        or lowered.startswith("pf_rd_")
+        or lowered.startswith("reco_")
         or lowered in STRIPPED_QUERY_PARAMS
     )
 
 
 def _matches_domain(hostname: str, domain: str) -> bool:
-    host = hostname.lower()
-    return host == domain or host.endswith(f".{domain}")
+    host = hostname.lower().rstrip(".")
+    target = domain.lower().lstrip(".")
+    if target.startswith("www."):
+        target = target[4:]
+    return bool(host and target) and (host == target or host.endswith(f".{target}"))
+
+
+def is_allowed_store_url(
+    url: str,
+    allowed_domains: Iterable[str] = DEFAULT_ALLOWED_STORE_DOMAINS,
+) -> bool:
+    """Return True if URL uses http(s) and its hostname matches any domain in allowed_domains."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in {"http", "https"}:
+        return False
+    hostname = (parts.hostname or "").lower()
+    if not hostname:
+        return False
+    return any(_matches_domain(hostname, domain) for domain in allowed_domains)
+
+
+def is_shortener_url(url: str) -> bool:
+    """Return True if URL is a known store shortener/redirect path that must be expanded."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return False
+    hostname = (parts.hostname or "").lower()
+    if any(_matches_domain(hostname, d) for d in SHORTENER_DOMAINS):
+        return True
+    path = (parts.path or "").lower()
+    if any(path.startswith(prefix) for prefix in _SHORTENER_PATH_PREFIXES):
+        return True
+    return False
+
+
+def is_final_store_url(
+    url: str,
+    allowed_domains: Iterable[str] = DEFAULT_ALLOWED_STORE_DOMAINS,
+) -> bool:
+    """Return True only for resolved, non-shortener store URLs in the allowed whitelist."""
+    return is_allowed_store_url(url, allowed_domains) and not is_shortener_url(url)
 
 
 def clean_url(url: str) -> str:
-    """Strip third-party tracking/affiliate parameters and canonicalize known retail paths."""
+    """Strip third-party tracking/affiliate parameters and canonicalize Amazon/ML paths."""
     raw = url.strip()
     if not raw:
         return ""
@@ -172,16 +268,35 @@ def generate_external_hash(original_url: str, title: str) -> str:
 
 
 class AffiliateConverter:
-    """Cleans third-party tracking params and converts supported URLs into affiliate links."""
+    """Strictly validates allowed store domains (Amazon BR & Mercado Livre) and converts affiliate links."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
+    @property
+    def allowed_domains(self) -> tuple[str, ...]:
+        return self.settings.allowed_store_domains_tuple
+
+    def is_allowed_candidate(self, url: str) -> bool:
+        """Return True if URL matches any domain in ALLOWED_STORE_DOMAINS (including shorteners)."""
+        return is_allowed_store_url(url, self.allowed_domains)
+
+    def is_allowed_final_url(self, url: str) -> bool:
+        """Return True if URL is a resolved final store URL (never a blog/news site or shortener)."""
+        return is_final_store_url(url, self.allowed_domains)
+
     def convert(self, original_url: str) -> str:
-        """Clean URL and inject the appropriate affiliate tag based on merchant domain."""
+        """Clean URL and convert into an affiliate link ONLY for Amazon BR and Mercado Livre.
+
+        Raises DisallowedStoreURLError if the URL does not point to an allowed final store
+        domain, guaranteeing that blog/news URLs or third-party shortlinks are never saved
+        as affiliate_url.
+        """
         cleaned = clean_url(original_url)
-        if not cleaned:
-            return original_url
+        if not cleaned or not self.is_allowed_final_url(cleaned):
+            raise DisallowedStoreURLError(
+                f"URL is not an allowed final store URL (Amazon BR / Mercado Livre): {original_url!r}"
+            )
 
         hostname = (urlsplit(cleaned).hostname or "").lower()
 
@@ -193,21 +308,21 @@ class AffiliateConverter:
         ):
             return self.convert_mercadolivre(cleaned)
 
-        if _matches_domain(hostname, "shopee.com.br"):
-            return self.convert_shopee(cleaned)
-
-        return cleaned
+        raise DisallowedStoreURLError(
+            f"Unsupported store domain for affiliate conversion: {hostname!r}"
+        )
 
     def convert_amazon(self, cleaned_url: str) -> str:
-        """Inject ?tag={AMAZON_AFFILIATE_TAG} into cleaned amazon.com.br URLs."""
+        """Clean old tracking params, preserve /dp/<ASIN>, and inject ?tag={AMAZON_AFFILIATE_TAG}."""
+        normalized = clean_url(cleaned_url)
         tag = self.settings.amazon_affiliate_tag.strip()
         if not tag:
             logger.debug(
                 "AMAZON_AFFILIATE_TAG is empty; returning clean Amazon URL without tag"
             )
-            return cleaned_url
+            return normalized
 
-        parts = urlsplit(cleaned_url)
+        parts = urlsplit(normalized)
         query_items = [
             (k, v)
             for k, v in parse_qsl(parts.query, keep_blank_values=False)
@@ -218,46 +333,24 @@ class AffiliateConverter:
         return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, ""))
 
     def convert_mercadolivre(self, cleaned_url: str) -> str:
-        """Placeholder for Mercado Livre affiliate link conversion.
-
-        Como integrar futuramente:
-        1. Via parâmetros oficiais do Programa de Afiliados do Mercado Livre:
-           - Preencha `MERCADOLIVRE_MATT_TOOL` e `MERCADOLIVRE_MATT_WORD` no `.env`.
-           - Injete `?matt_tool=<id>&matt_word=<tag>` ou chame o endpoint oficial de
-             geração de links curtos (`/affiliate-program/api/v2/stripe/user/links`).
-        2. Caso utilize links encurtados (`meli.la`), faça a troca assíncrona aqui
-           armazenando o token/cookie de sessão em um secret seguro.
-        """
+        """Keep clean Mercado Livre product URL or inject configured matt_tool / matt_word params."""
+        normalized = clean_url(cleaned_url)
         matt_tool = self.settings.mercadolivre_matt_tool.strip()
         matt_word = self.settings.mercadolivre_matt_word.strip()
 
         if matt_tool and matt_word:
-            parts = urlsplit(cleaned_url)
-            query_items = parse_qsl(parts.query, keep_blank_values=False)
+            parts = urlsplit(normalized)
+            query_items = [
+                (k, v)
+                for k, v in parse_qsl(parts.query, keep_blank_values=False)
+                if k.lower() not in {"matt_tool", "matt_word"}
+            ]
             query_items.extend([("matt_tool", matt_tool), ("matt_word", matt_word)])
             return urlunsplit(
                 (parts.scheme, parts.netloc, parts.path, urlencode(query_items, doseq=True), "")
             )
 
         logger.debug(
-            "Mercado Livre affiliate converter placeholder invoked; returning cleaned URL"
+            "Returning clean Mercado Livre product URL (no matt_tool/matt_word configured)"
         )
-        return cleaned_url
-
-    def convert_shopee(self, cleaned_url: str) -> str:
-        """Placeholder for Shopee Brasil affiliate link conversion.
-
-        Como integrar futuramente:
-        1. Via Shopee Open Platform Affiliate GraphQL API (`generateShortLink`):
-           - Gere assinatura SHA-256 usando `AppId`, `Timestamp`, `Payload` e `Secret`.
-           - Envie mutation `generateShortLink(input: {originUrl, subIds})` e retorne `shortLink`.
-        2. Alternativamente, monte a Universal Link de afiliado configurando
-           `SHOPEE_AFFILIATE_ID` e `SHOPEE_SUB_ID` no `.env`.
-        """
-        logger.debug(
-            "Shopee affiliate converter placeholder invoked; returning cleaned URL",
-            extra={
-                "has_affiliate_id": bool(self.settings.shopee_affiliate_id.strip()),
-            },
-        )
-        return cleaned_url
+        return normalized

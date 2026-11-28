@@ -3,12 +3,15 @@ from __future__ import annotations
 import random
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, Field
+
+from app.services.affiliate import DEFAULT_ALLOWED_STORE_DOMAINS
 
 
 REALISTIC_USER_AGENTS: tuple[str, ...] = (
@@ -57,6 +60,7 @@ _KNOWN_STORES: dict[str, str] = {
     "terabyteshop.com.br": "Terabyte",
     "mercadolivre.com.br": "Mercado Livre",
     "mercadolivre.com": "Mercado Livre",
+    "meli.la": "Mercado Livre",
     "shopee.com.br": "Shopee",
     "magazineluiza.com.br": "Magalu",
     "magalu.com": "Magalu",
@@ -273,9 +277,15 @@ def infer_store_from_url(url: str, fallback: str = "Desconhecida") -> str:
 class BaseCollector(ABC):
     """Abstract base class for all deal source collectors."""
 
-    def __init__(self, source: SourceConfig, default_max_items: int = 30) -> None:
+    def __init__(
+        self,
+        source: SourceConfig,
+        default_max_items: int = 30,
+        allowed_store_domains: Iterable[str] = DEFAULT_ALLOWED_STORE_DOMAINS,
+    ) -> None:
         self.source = source
         self.default_max_items = default_max_items
+        self.allowed_store_domains: tuple[str, ...] = tuple(allowed_store_domains)
 
     @property
     def name(self) -> str:

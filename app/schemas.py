@@ -102,5 +102,6 @@ class IngestOffersResponse(BaseModel):
     saved_pending: int
     saved_rejected: int
     skipped_duplicates: int
+    skipped_disallowed_store: int = 0
     llm_errors: int
     offers: list[OfferResponse]
