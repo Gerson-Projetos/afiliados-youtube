@@ -7,6 +7,7 @@ import re
 import unicodedata
 from typing import Any
 
+import httpx
 from google import genai
 from google.genai import types
 
@@ -118,12 +119,18 @@ def _coerce_result(payload: dict[str, Any]) -> GeminiFilterResult:
 
 
 class GeminiFilterService:
-    """Evaluates deal relevance and hype score using the Google Gemini API (google-genai)."""
+    """Evaluates deal relevance and hype score using Ollama or Google Gemini API."""
 
-    def __init__(self, settings: Settings, client: genai.Client | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        client: genai.Client | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.gemini_concurrency)
         self._client: genai.Client | None = client
+        self._http_client: httpx.AsyncClient | None = http_client
 
     def _has_configured_api_key(self) -> bool:
         return self.settings.gemini_api_key.strip().lower() not in _PLACEHOLDER_API_KEYS
@@ -154,7 +161,34 @@ class GeminiFilterService:
         lines.append("Responda apenas com o JSON exigido.")
         return "\n".join(lines)
 
-    async def evaluate_offer(self, offer: RawOffer) -> GeminiFilterResult:
+    async def _evaluate_with_ollama(self, offer: RawOffer) -> GeminiFilterResult:
+        """Call Ollama /api/generate via async httpx with JSON format enforcement."""
+        url = f"{self.settings.ollama_url.rstrip('/')}/api/generate"
+        payload = {
+            "model": self.settings.ollama_model,
+            "system": _SYSTEM_PROMPT,
+            "prompt": self._build_user_prompt(offer),
+            "stream": False,
+            "format": "json",
+        }
+        timeout = httpx.Timeout(self.settings.ollama_timeout_seconds)
+
+        if self._http_client is not None:
+            response = await self._http_client.post(url, json=payload, timeout=timeout)
+        else:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(url, json=payload)
+
+        response.raise_for_status()
+        data = response.json()
+        raw_output = str(data.get("response") or "").strip()
+        if not raw_output:
+            raise ValueError(f"Ollama returned an empty response: {data}")
+
+        parsed_dict = _extract_json_object(raw_output)
+        return _coerce_result(parsed_dict)
+
+    async def _evaluate_with_gemini(self, offer: RawOffer) -> GeminiFilterResult:
         """Send offer details to Google Gemini API and validate strict JSON response."""
         client = self._get_client()
         config = types.GenerateContentConfig(
@@ -200,16 +234,65 @@ class GeminiFilterService:
         )
         return result
 
+    async def evaluate_offer(self, offer: RawOffer) -> GeminiFilterResult:
+        """Evaluate offer quality using configured LLM provider with automatic Gemini fallback."""
+        provider = self.settings.llm_provider.lower()
+
+        if provider == "ollama":
+            try:
+                result = await self._evaluate_with_ollama(offer)
+                logger.info(
+                    "Ollama evaluated offer",
+                    extra={
+                        "model": self.settings.ollama_model,
+                        "title": offer.title[:100],
+                        "price": offer.price,
+                        "is_tech_hardware": result.is_tech_hardware,
+                        "category": result.category,
+                        "hype_score": result.hype_score,
+                        "reason": result.reason,
+                    },
+                )
+                return result
+            except (httpx.TimeoutException, httpx.RequestError, httpx.HTTPStatusError) as exc:
+                if self._has_configured_api_key():
+                    logger.warning(
+                        "Ollama evaluation failed due to connection/timeout error; falling back to Gemini",
+                        extra={
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                            "ollama_url": self.settings.ollama_url,
+                            "ollama_model": self.settings.ollama_model,
+                            "gemini_model": self.settings.gemini_model,
+                            "title": offer.title[:100],
+                        },
+                    )
+                    return await self._evaluate_with_gemini(offer)
+
+                logger.error(
+                    "Ollama evaluation failed and GEMINI_API_KEY is not configured for fallback",
+                    extra={
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "ollama_url": self.settings.ollama_url,
+                        "title": offer.title[:100],
+                    },
+                )
+                raise
+        else:
+            return await self._evaluate_with_gemini(offer)
+
     def is_approved(self, result: GeminiFilterResult) -> bool:
         """Return True when the offer qualifies to be saved as 'pending'."""
         return result.is_tech_hardware and result.hype_score >= self.settings.min_hype_score
 
-    async def check_health(self) -> dict[str, Any]:
+    async def _check_gemini_health(self) -> dict[str, Any]:
         """Verify Gemini API key configuration and configured model availability."""
         target = self.settings.gemini_model
         if self._client is None and not self._has_configured_api_key():
             return {
                 "ok": False,
+                "provider": "gemini",
                 "model": target,
                 "model_available": False,
                 "detail": "GEMINI_API_KEY is not configured",
@@ -223,6 +306,7 @@ class GeminiFilterService:
             )
             return {
                 "ok": True,
+                "provider": "gemini",
                 "model": target,
                 "model_available": True,
                 "detail": "Gemini API reachable and model available",
@@ -234,7 +318,67 @@ class GeminiFilterService:
             )
             return {
                 "ok": False,
+                "provider": "gemini",
                 "model": target,
                 "model_available": False,
                 "detail": f"Cannot reach Gemini API: {exc}",
             }
+
+    async def check_health(self) -> dict[str, Any]:
+        """Verify LLM health according to configured LLM_PROVIDER with fallback status reporting."""
+        provider = self.settings.llm_provider.lower()
+        if provider == "ollama":
+            url = f"{self.settings.ollama_url.rstrip('/')}/api/tags"
+            target_model = self.settings.ollama_model
+            timeout = httpx.Timeout(5.0)
+            try:
+                if self._http_client is not None:
+                    resp = await self._http_client.get(url, timeout=timeout)
+                else:
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        resp = await client.get(url)
+                resp.raise_for_status()
+                data = resp.json()
+                models = [
+                    str(m.get("name", ""))
+                    for m in data.get("models", [])
+                    if isinstance(m, dict)
+                ]
+                model_found = any(
+                    m == target_model or m.startswith(f"{target_model}:")
+                    for m in models
+                )
+                return {
+                    "ok": True,
+                    "provider": "ollama",
+                    "model": target_model,
+                    "model_available": model_found or len(models) > 0,
+                    "detail": "Ollama API reachable and model available",
+                }
+            except Exception as exc:
+                logger.warning(
+                    "Ollama health check failed",
+                    extra={"ollama_url": self.settings.ollama_url, "error": str(exc)},
+                )
+                if self._has_configured_api_key():
+                    gemini_health = await self._check_gemini_health()
+                    if gemini_health.get("ok"):
+                        return {
+                            "ok": True,
+                            "provider": "ollama",
+                            "model": target_model,
+                            "model_available": False,
+                            "detail": f"Ollama unreachable ({exc}); Gemini fallback is ready",
+                        }
+                return {
+                    "ok": False,
+                    "provider": "ollama",
+                    "model": target_model,
+                    "model_available": False,
+                    "detail": f"Cannot reach Ollama at {self.settings.ollama_url}: {exc}",
+                }
+        else:
+            return await self._check_gemini_health()
+
+
+LLMFilterService = GeminiFilterService

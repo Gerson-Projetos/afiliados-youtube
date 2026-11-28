@@ -57,6 +57,42 @@ async def test_rss_collector_parses_price_coupon_image_and_direct_store_url() ->
 
 
 @pytest.mark.asyncio
+async def test_rss_collector_raises_when_cloudflare_challenge_detected() -> None:
+    html_challenge = "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><script src='https://challenges.cloudflare.com/turnstile'></script></body></html>"
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, text=html_challenge, headers={"Content-Type": "text/html", "cf-mitigated": "challenge"})
+    )
+    source = SourceConfig(
+        name="feed_bloqueado",
+        type="rss",
+        url="https://bloqueado.exemplo.com/rss",
+    )
+    collector = RSSCollector(source)
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(ValueError, match="blocked by Cloudflare Bot Protection"):
+            await collector.collect(client)
+
+
+@pytest.mark.asyncio
+async def test_rss_collector_raises_when_html_page_returned_instead_of_xml() -> None:
+    html_page = "<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>"
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, text=html_page, headers={"Content-Type": "text/html"})
+    )
+    source = SourceConfig(
+        name="feed_html",
+        type="rss",
+        url="https://site.exemplo.com/pagina-html",
+    )
+    collector = RSSCollector(source)
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(ValueError, match="returned an HTML page instead of an RSS/Atom XML feed"):
+            await collector.collect(client)
+
+
+@pytest.mark.asyncio
 async def test_json_api_collector_supports_nested_paths_and_cents() -> None:
     payload = {
         "data": {

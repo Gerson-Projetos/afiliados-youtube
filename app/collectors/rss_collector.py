@@ -14,6 +14,7 @@ from app.collectors.base import (
     build_realistic_headers,
     extract_coupon_from_text,
     extract_prices_from_text,
+    infer_store_from_title,
     infer_store_from_url,
     parse_price_value,
 )
@@ -41,6 +42,26 @@ class RSSCollector(BaseCollector):
             timeout=timeout,
         )
         response.raise_for_status()
+
+        content_type = response.headers.get("content-type", "").lower()
+        body_preview = response.text[:1000].lower()
+        if (
+            "cf-mitigated" in response.headers
+            or "challenges.cloudflare.com" in body_preview
+            or "<title>just a moment...</title>" in body_preview
+        ):
+            raise ValueError(
+                f"Source '{self.name}' is blocked by Cloudflare Bot Protection/Challenge (Turnstile) and returned HTML instead of an RSS XML feed."
+            )
+
+        if (
+            "text/html" in content_type
+            or body_preview.strip().startswith("<!doctype html")
+            or body_preview.strip().startswith("<html")
+        ) and not ("<rss" in body_preview or "<feed" in body_preview):
+            raise ValueError(
+                f"Source '{self.name}' returned an HTML page instead of an RSS/Atom XML feed (Content-Type: {content_type})."
+            )
 
         parsed_feed = feedparser.parse(response.text)
         if parsed_feed.bozo and not parsed_feed.entries:
@@ -105,7 +126,8 @@ class RSSCollector(BaseCollector):
 
         coupon = extract_coupon_from_text(full_text)
         image_url = self._extract_image_url(entry, soup)
-        store = self.source.store or infer_store_from_url(original_url, fallback=self.name)
+        store_from_title = infer_store_from_title(raw_title)
+        store = self.source.store or store_from_title or infer_store_from_url(original_url, fallback=self.name)
 
         raw_category: str | None = None
         tags = entry.get("tags") or []
@@ -134,11 +156,18 @@ class RSSCollector(BaseCollector):
                 "pichau.com.br",
                 "terabyteshop.com.br",
                 "mercadolivre.com.br",
+                "mercadolivre.com",
                 "shopee.com.br",
                 "magazineluiza.com.br",
+                "magazinevoce.com.br",
                 "casasbahia.com.br",
                 "fastshop.com.br",
+                "aliexpress.com",
             )
+            aggregator_deal_hosts = (
+                "ofertas.canaltech.com.br",
+            )
+            aggregator_link: str | None = None
             for anchor in soup.find_all("a", href=True):
                 href = str(anchor["href"]).strip()
                 if not href.startswith(("http://", "https://")):
@@ -146,6 +175,11 @@ class RSSCollector(BaseCollector):
                 host = (urlparse(href).hostname or "").lower()
                 if any(host == d or host.endswith(f".{d}") for d in known_retail_hosts):
                     return href
+                if any(host == d or host.endswith(f".{d}") for d in aggregator_deal_hosts) and aggregator_link is None:
+                    aggregator_link = href
+
+            if aggregator_link:
+                return aggregator_link
 
         if entry_link:
             if self.source.base_url and not entry_link.startswith(("http://", "https://")):

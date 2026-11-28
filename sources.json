@@ -4,13 +4,20 @@
       "name": "hardmob_promocoes_rss",
       "type": "rss",
       "url": "https://www.hardmob.com.br/external.php?type=RSS2&forumids=407",
-      "enabled": true,
+      "enabled": false,
       "max_items": 25
+    },
+    {
+      "name": "canaltech_rss",
+      "type": "rss",
+      "url": "https://canaltech.com.br/rss/",
+      "enabled": true,
+      "max_items": 30
     },
     {
       "name": "adrenaline_ofertas_rss",
       "type": "rss",
-      "url": "https://www.adrenaline.com.br/feed/",
+      "url": "https://www.adrenaline.com.br/tag/ofertas/feed/",
       "enabled": false,
       "max_items": 20
     },

@@ -60,6 +60,7 @@ _KNOWN_STORES: dict[str, str] = {
     "shopee.com.br": "Shopee",
     "magazineluiza.com.br": "Magalu",
     "magalu.com": "Magalu",
+    "magazinevoce.com.br": "Magalu",
     "casasbahia.com.br": "Casas Bahia",
     "fastshop.com.br": "Fast Shop",
     "aliexpress.com": "AliExpress",
@@ -68,6 +69,31 @@ _KNOWN_STORES: dict[str, str] = {
     "samsung.com": "Samsung",
     "acer.com": "Acer",
 }
+
+_TITLE_STORE_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("mercado livre", "Mercado Livre"),
+    ("amazon", "Amazon"),
+    ("kabum", "KaBuM!"),
+    ("terabyte", "Terabyte"),
+    ("pichau", "Pichau"),
+    ("magalu", "Magalu"),
+    ("magazine luiza", "Magalu"),
+    ("aliexpress", "AliExpress"),
+    ("shopee", "Shopee"),
+    ("casas bahia", "Casas Bahia"),
+    ("fast shop", "Fast Shop"),
+)
+
+
+def infer_store_from_title(title: str) -> str | None:
+    """Infer merchant name from deal title if present (e.g. '... no Mercado Livre')."""
+    if not title:
+        return None
+    lower = title.lower()
+    for kw, store_name in _TITLE_STORE_KEYWORDS:
+        if kw in lower:
+            return store_name
+    return None
 
 
 class SourceConfig(BaseModel):

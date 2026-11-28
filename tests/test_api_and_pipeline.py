@@ -273,4 +273,28 @@ def test_api_endpoints_auth_ordering_and_mark_posted(tmp_path: Path) -> None:
         assert scrape_resp.status_code == 202
         assert scrape_resp.json()["sources_triggered"] == 0
 
+        # 8. Webhook / direct offer ingestion
+        ingest_payload = {
+            "offers": [
+                {
+                    "title": "SSD Kingston NV3 1TB M.2 NVMe",
+                    "url": "https://www.amazon.com.br/dp/B0DBR3DZVD?tag=other-20",
+                    "price": 349.90,
+                    "old_price": 479.90,
+                    "store": "Amazon",
+                    "coupon": "TECH50",
+                }
+            ]
+        }
+        ingest_resp = client.post("/offers/ingest", json=ingest_payload, headers=headers)
+        assert ingest_resp.status_code == 200
+        ingest_data = ingest_resp.json()
+        assert ingest_data["received"] == 1
+        assert ingest_data["saved_pending"] == 1
+        assert len(ingest_data["offers"]) == 1
+        saved = ingest_data["offers"][0]
+        assert saved["title"] == "SSD Kingston NV3 1TB M.2 NVMe"
+        assert saved["affiliate_url"] == "https://www.amazon.com.br/dp/B0DBR3DZVD?tag=tag-20"
+        assert saved["status"] == "pending"
+
     engine.dispose()

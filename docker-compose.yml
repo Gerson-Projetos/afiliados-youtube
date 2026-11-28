@@ -24,6 +24,7 @@ services:
       - ${HD_STORAGE_PATH:-/mnt/hd1tb/afiliados-youtube}/tmp:/app/tmp
       - ${HD_STORAGE_PATH:-/mnt/hd1tb/afiliados-youtube}/media:/app/media
       - ./sources.json:/app/sources.json:ro
+      - ./app:/app/app:ro
     networks:
       - deals-net
       - n8n-net

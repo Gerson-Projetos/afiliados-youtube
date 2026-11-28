@@ -94,8 +94,11 @@ openssl rand -hex 32
 
 Edite o arquivo `.env` e defina pelo menos:
 - `API_KEY`: chave gerada acima (usada no n8n no header `X-API-Key`).
-- `GEMINI_API_KEY`: sua chave da API do Google Gemini (crie em Google AI Studio).
-- `GEMINI_MODEL`: modelo desejado (padrão `gemini-2.5-flash`).
+- `LLM_PROVIDER`: provedor de IA para filtro de qualidade (`ollama` ou `gemini`, padrão `ollama`).
+- `OLLAMA_URL`: endpoint do Ollama local ou na rede (padrão `http://100.78.192.97:11434`).
+- `OLLAMA_MODEL`: modelo do Ollama (padrão `qwen2.5:7b`).
+- `GEMINI_API_KEY`: sua chave da API do Google Gemini (usada se `LLM_PROVIDER=gemini` ou como fallback automático caso o Ollama falhe).
+- `GEMINI_MODEL`: modelo Gemini (padrão `gemini-2.5-flash`).
 - `AMAZON_AFFILIATE_TAG`: sua tag de associado da Amazon Brasil (ex.: `meucanaltech-20`).
 - `HD_STORAGE_PATH`: caminho no HD de 1TB (ex.: `/mnt/hd1tb/afiliados-youtube`).
 - `N8N_DOCKER_NETWORK`: nome da rede Docker externa do `n8n`.
@@ -191,6 +194,30 @@ Atualiza o `status` para `"posted"` e grava o timestamp UTC em `posted_at`:
 ```bash
 curl -s -X POST "${API_URL}/offers/1/mark-posted" \
   -H "X-API-Key: ${API_KEY}" | jq .
+```
+
+---
+
+### 5. Ingerir Ofertas via Webhook / n8n (`POST /offers/ingest`)
+
+Permite que workflows do n8n, scrapers externos ou bots de Telegram enviem ofertas diretamente em JSON para serem deduplicadas, convertidas em link de afiliado, avaliadas pela IA (Ollama/Gemini) e salvas no banco:
+
+```bash
+curl -s -X POST "${API_URL}/offers/ingest" \
+  -H "X-API-Key: ${API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "offers": [
+      {
+        "title": "SSD Kingston NV3 1TB M.2 NVMe",
+        "url": "https://www.amazon.com.br/dp/B0DBR3DZVD?tag=outro-20",
+        "price": 349.90,
+        "old_price": 479.90,
+        "store": "Amazon",
+        "coupon": "TECH50"
+      }
+    ]
+  }' | jq .
 ```
 
 ---

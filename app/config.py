@@ -52,7 +52,26 @@ class Settings(BaseSettings):
     temp_dir: str = "./tmp"
     media_dir: str = "./media"
 
-    # Google Gemini quality filter (google-genai)
+    # LLM Quality Filter (Ollama or Google Gemini)
+    llm_provider: Literal["ollama", "gemini"] = Field(
+        default="ollama",
+        description="LLM provider for deal quality evaluation: 'ollama' or 'gemini'.",
+    )
+    ollama_url: str = Field(
+        default="http://100.78.192.97:11434",
+        description="Ollama server base URL.",
+    )
+    ollama_model: str = Field(
+        default="qwen2.5:7b",
+        description="Ollama model name for deal evaluation.",
+    )
+    ollama_timeout_seconds: float = Field(
+        default=60.0,
+        ge=5.0,
+        description="Timeout in seconds for Ollama API requests.",
+    )
+
+    # Google Gemini quality filter (google-genai / fallback)
     gemini_api_key: str = Field(
         default="",
         description="Google Gemini API key used by google-genai SDK.",

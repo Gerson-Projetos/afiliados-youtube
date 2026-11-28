@@ -169,6 +169,32 @@ class DealPipeline:
             )
             return stats
 
+    async def ingest_offers(
+        self,
+        raw_offers: list[RawOffer],
+        run_id: str = "ingest",
+    ) -> tuple[PipelineStats, list[Offer]]:
+        """Directly process raw offers (from webhook / n8n / external APIs) through deduplication, AI filter and persistence."""
+        stats = PipelineStats(run_id=run_id, raw_offers_collected=len(raw_offers))
+        db = self.session_factory()
+        saved_offers: list[Offer] = []
+        try:
+            for raw_offer in raw_offers:
+                ext_hash = generate_external_hash(
+                    raw_offer.original_url, raw_offer.title
+                )
+                offer = await self._process_single_offer(
+                    db=db,
+                    ext_hash=ext_hash,
+                    raw_offer=raw_offer,
+                    stats=stats,
+                )
+                if offer is not None:
+                    saved_offers.append(offer)
+        finally:
+            db.close()
+        return stats, saved_offers
+
     async def _process_single_offer(
         self,
         *,
@@ -176,7 +202,7 @@ class DealPipeline:
         ext_hash: str,
         raw_offer: RawOffer,
         stats: PipelineStats,
-    ) -> None:
+    ) -> Offer | None:
         now = utc_now()
         existing = db.execute(
             select(Offer).where(Offer.external_hash == ext_hash)
@@ -199,18 +225,18 @@ class DealPipeline:
                     "new_price": raw_offer.price,
                 },
             )
-            return
+            return None
 
         # Convert affiliate link before saving
         affiliate_url = self.affiliate_converter.convert(raw_offer.original_url)
 
-        # Evaluate deal quality using Google Gemini API
+        # Evaluate deal quality using configured LLM filter (Ollama with Gemini fallback)
         try:
             evaluation = await self.gemini_filter.evaluate_offer(raw_offer)
         except Exception as exc:
             stats.llm_errors += 1
             logger.error(
-                "Gemini filtering failed for offer; skipping persistence",
+                "LLM filtering failed for offer; skipping persistence",
                 extra={
                     "run_id": stats.run_id,
                     "title": raw_offer.title[:120],
@@ -218,7 +244,7 @@ class DealPipeline:
                     "error": str(exc),
                 },
             )
-            return
+            return None
 
         approved = self.gemini_filter.is_approved(evaluation)
         new_status = OfferStatus.PENDING.value if approved else OfferStatus.REJECTED.value
@@ -246,7 +272,9 @@ class DealPipeline:
                 existing.posted_at = None
                 db.add(existing)
                 db.commit()
+                db.refresh(existing)
                 stats.updated_offers += 1
+                result_offer = existing
             else:
                 offer = Offer(
                     external_hash=ext_hash,
@@ -267,11 +295,14 @@ class DealPipeline:
                 )
                 db.add(offer)
                 db.commit()
+                db.refresh(offer)
+                result_offer = offer
 
             if approved:
                 stats.saved_pending += 1
             else:
                 stats.saved_rejected += 1
+            return result_offer
         except Exception as exc:
             db.rollback()
             logger.error(
@@ -282,3 +313,4 @@ class DealPipeline:
                     "error": str(exc),
                 },
             )
+            return None

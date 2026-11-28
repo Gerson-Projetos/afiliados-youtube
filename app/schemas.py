@@ -66,9 +66,41 @@ class HealthResponse(BaseModel):
 
 
 class GeminiFilterResult(BaseModel):
-    """Strict structured JSON output expected from Google Gemini API."""
+    """Strict structured JSON output expected from LLM filter (Ollama or Gemini)."""
 
     is_tech_hardware: bool
     category: OfferCategory = "Outro"
     hype_score: int = Field(ge=1, le=10)
     reason: str = Field(default="", max_length=300)
+
+
+LLMFilterResult = GeminiFilterResult
+
+
+class RawOfferInput(BaseModel):
+    """Payload representing a single raw deal ingested from external scrapers/webhooks/n8n."""
+
+    title: str = Field(min_length=3, max_length=500)
+    url: str = Field(min_length=5, description="Direct product or deal URL")
+    price: float = Field(gt=0, description="Current deal price in BRL")
+    old_price: float | None = Field(default=None, gt=0)
+    store: str | None = Field(default=None, max_length=120)
+    coupon: str | None = Field(default=None, max_length=100)
+    image_url: str | None = Field(default=None)
+    category: str | None = Field(default=None)
+
+
+class IngestOffersRequest(BaseModel):
+    """Batch or webhook request payload to ingest deals directly into pipeline."""
+
+    offers: list[RawOfferInput] = Field(min_length=1, max_length=100)
+
+
+class IngestOffersResponse(BaseModel):
+    message: str
+    received: int
+    saved_pending: int
+    saved_rejected: int
+    skipped_duplicates: int
+    llm_errors: int
+    offers: list[OfferResponse]

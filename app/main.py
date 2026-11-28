@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from app.collectors.base import RawOffer, infer_store_from_title, infer_store_from_url
 from app.collectors.registry import build_collectors
 from app.config import Settings, get_settings
 from app.database import SessionLocal, check_database_health, get_db, init_db
@@ -18,6 +19,8 @@ from app.models import Offer, OfferStatus, utc_now
 from app.schemas import (
     ComponentHealth,
     HealthResponse,
+    IngestOffersRequest,
+    IngestOffersResponse,
     MarkPostedResponse,
     OfferResponse,
     PendingOffersResponse,
@@ -64,7 +67,12 @@ def create_app(
             extra={
                 "app_name": active_settings.app_name,
                 "environment": active_settings.environment,
-                "gemini_model": active_settings.gemini_model,
+                "llm_provider": active_settings.llm_provider,
+                "llm_model": (
+                    active_settings.ollama_model
+                    if active_settings.llm_provider == "ollama"
+                    else active_settings.gemini_model
+                ),
             },
         )
         yield
@@ -242,6 +250,56 @@ def create_app(
         return MarkPostedResponse(
             message=msg,
             offer=OfferResponse.model_validate(offer),
+        )
+
+    @application.post(
+        "/offers/ingest",
+        response_model=IngestOffersResponse,
+        status_code=status.HTTP_200_OK,
+        dependencies=[Depends(verify_api_key)],
+        tags=["Offers"],
+        summary="Ingere ofertas diretamente de webhooks/n8n/crawlers externos",
+    )
+    async def ingest_offers(
+        payload: IngestOffersRequest,
+        request: Request,
+    ) -> IngestOffersResponse:
+        active_pipeline: DealPipeline = request.app.state.pipeline
+        raw_offers: list[RawOffer] = []
+        for item in payload.offers:
+            store = (
+                item.store
+                or infer_store_from_title(item.title)
+                or infer_store_from_url(item.url, fallback="Desconhecida")
+            )
+            raw_offers.append(
+                RawOffer(
+                    title=item.title,
+                    store=store,
+                    original_url=item.url,
+                    price=item.price,
+                    old_price=item.old_price,
+                    coupon=item.coupon,
+                    image_url=item.image_url,
+                    source_name="webhook",
+                    raw_category=item.category,
+                )
+            )
+
+        run_id = f"ingest-{uuid.uuid4().hex[:8]}"
+        stats, saved_offers = await active_pipeline.ingest_offers(raw_offers, run_id=run_id)
+
+        return IngestOffersResponse(
+            message=(
+                f"Ingestão concluída: {stats.saved_pending} aprovada(s), "
+                f"{stats.saved_rejected} rejeitada(s), {stats.skipped_duplicates} duplicada(s)."
+            ),
+            received=len(payload.offers),
+            saved_pending=stats.saved_pending,
+            saved_rejected=stats.saved_rejected,
+            skipped_duplicates=stats.skipped_duplicates,
+            llm_errors=stats.llm_errors,
+            offers=[OfferResponse.model_validate(o) for o in saved_offers],
         )
 
     return application
