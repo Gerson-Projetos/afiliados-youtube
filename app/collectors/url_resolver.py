@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from app.collectors.base import build_realistic_headers
 from app.config import DEFAULT_ALLOWED_STORE_DOMAINS
@@ -38,10 +38,11 @@ _REDIRECT_QUERY_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Hints that an anchor inside an aggregator/news article is an outbound deal CTA redirector
-_CTA_HOST_HINTS: tuple[str, ...] = (
-    "ofertas.canaltech.com.br",
-    "achados.tecnoblog.net",
+# Shorteners & affiliate redirectors that immediately redirect (HTTP 3xx) to the store
+_DIRECT_REDIRECTOR_HOSTS: tuple[str, ...] = (
+    "canalte.ch",
+    "amzn.to",
+    "meli.la",
     "awin1.com",
     "lomadee.com",
     "redir.lomadee.com",
@@ -50,18 +51,84 @@ _CTA_HOST_HINTS: tuple[str, ...] = (
     "cutt.ly",
     "tinyurl.com",
     "encurtador.com.br",
+    "is.gd",
+    "rebrand.ly",
+)
+
+# Intermediate deal-page hosts that render an HTML page containing the real "Ir para a loja" CTA
+_INTERMEDIATE_DEAL_HOSTS: tuple[str, ...] = (
+    "ofertas.canaltech.com.br",
+    "achados.tecnoblog.net",
+)
+
+# Hints that an anchor inside an aggregator/news article is an outbound deal CTA redirector
+_CTA_HOST_HINTS: tuple[str, ...] = _DIRECT_REDIRECTOR_HOSTS + _INTERMEDIATE_DEAL_HOSTS
+
+# Navigation / non-offer paths on aggregator domains that should never be treated as product CTAs
+_IGNORED_AGGREGATOR_PATHS: tuple[str, ...] = (
+    "/categorias",
+    "/categoria",
+    "/cupom-de-desconto",
+    "/cupons",
+    "/grupos-de-oferta",
+    "/grupos",
+    "/lojas",
+    "/marcas",
+    "/busca",
+    "/search",
+    "/sobre",
+    "/contato",
+    "/privacidade",
+    "/termos",
+)
+
+# Institutional / non-product paths on allowed stores (e.g. Amazon Prime banners in footers)
+_NON_PRODUCT_AMAZON_PREFIXES: tuple[str, ...] = (
+    "/prime",
+    "/associadosprime",
+    "/gp/prime",
+    "/gp/help",
+    "/gp/css",
+    "/gp/video",
+    "/gp/goldbox",
+    "/gp/bestsellers",
+    "/ap/",
+    "/hz/",
+    "/music",
+    "/audible",
+    "/kindle-dbs",
+    "/s",
+    "/b",
+    "/deals",
+    "/ofertas",
+)
+
+_NON_PRODUCT_ML_PREFIXES: tuple[str, ...] = (
+    "/afiliados",
+    "/assinaturas",
+    "/meli-mais",
+    "/ajuda",
+    "/ayuda",
+    "/navigation",
+    "/gz/",
+    "/ofertas",
+    "/c/",
+    "/importados",
 )
 
 _CTA_TEXT_HINTS: tuple[str, ...] = (
+    "ir para a loja",
+    "pegar oferta",
+    "comprar",
+    "compre ",
+    "ver oferta",
+    "aproveitar",
+    "aproveite",
+    "garanta",
+    "confira",
     "amazon",
     "mercado livre",
     "mercadolivre",
-    "comprar",
-    "ver oferta",
-    "aproveitar",
-    "ir para a loja",
-    "confira",
-    "garanta",
     "oferta",
 )
 
@@ -73,7 +140,88 @@ _CTA_PATH_HINTS: tuple[str, ...] = (
     "/redirect",
     "/click",
     "/produto/",
+    "/op2/",
 )
+
+_SKIPPED_PARENT_TAGS: frozenset[str] = frozenset({"header", "nav", "footer", "aside"})
+
+_HTTP_REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+
+
+def _host_matches(host: str, target: str) -> bool:
+    h = host.lower().rstrip(".")
+    t = target.lower().lstrip(".")
+    return bool(h and t) and (h == t or h.endswith(f".{t}"))
+
+
+def _is_intermediate_deal_page(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if not any(_host_matches(host, d) for d in _INTERMEDIATE_DEAL_HOSTS):
+        return False
+    path = (parts.path or "").strip("/")
+    if not path:
+        return False
+    lower_path = f"/{path.lower()}"
+    return not any(
+        lower_path == ignored or lower_path.startswith(f"{ignored}/")
+        for ignored in _IGNORED_AGGREGATOR_PATHS
+    )
+
+
+def _is_ignored_aggregator_nav_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if not any(_host_matches(host, d) for d in _INTERMEDIATE_DEAL_HOSTS):
+        return False
+    path = (parts.path or "").strip("/")
+    if not path:
+        return True
+    lower_path = f"/{path.lower()}"
+    return any(
+        lower_path == ignored or lower_path.startswith(f"{ignored}/")
+        for ignored in _IGNORED_AGGREGATOR_PATHS
+    )
+
+
+def is_valid_store_product_url(url: str) -> bool:
+    """Reject homepages and institutional/subscription pages (e.g. /prime, /associadosprime, /afiliados)."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return False
+
+    host = (parts.hostname or "").lower()
+    path = (parts.path or "").strip()
+    if not path or path == "/":
+        return False
+
+    lower_path = path.lower().rstrip("/") or "/"
+
+    if _host_matches(host, "amazon.com.br"):
+        for prefix in _NON_PRODUCT_AMAZON_PREFIXES:
+            norm = prefix.rstrip("/")
+            if lower_path == norm or lower_path.startswith(f"{norm}/"):
+                return False
+        return True
+
+    if _host_matches(host, "mercadolivre.com.br") or _host_matches(host, "mercadolivre.com"):
+        for prefix in _NON_PRODUCT_ML_PREFIXES:
+            norm = prefix.rstrip("/")
+            if lower_path == norm or lower_path.startswith(f"{norm}/"):
+                return False
+        return True
+
+    return True
 
 
 def unwrap_redirect_param(
@@ -93,18 +241,40 @@ def unwrap_redirect_param(
         if key.lower() not in _REDIRECT_QUERY_KEYS:
             continue
         candidate = unquote(value).strip()
-        if candidate.startswith(("http://", "https://")) and is_allowed_store_url(
-            candidate, allowed_domains
+        if (
+            candidate.startswith(("http://", "https://"))
+            and is_allowed_store_url(candidate, allowed_domains)
+            and is_valid_store_product_url(candidate)
         ):
             return candidate
     return None
 
 
-def _is_non_homepage_url(url: str) -> bool:
-    """Reject bare store homepages (e.g. https://www.amazon.com.br/) when scanning articles."""
-    parts = urlsplit(url)
-    path = (parts.path or "").strip("/")
-    return bool(path or parts.query)
+def _is_inside_chrome(tag: Tag) -> bool:
+    """Return True if an anchor sits inside site navigation chrome (<header>, <nav>, <footer>, <aside>)."""
+    return any(parent.name in _SKIPPED_PARENT_TAGS for parent in tag.parents)
+
+
+def _iter_prioritized_anchors(soup: BeautifulSoup) -> list[Tag]:
+    """Yield anchors from main article body first, then non-chrome anchors, avoiding header/nav/footer."""
+    main_container = soup.find("article") or soup.find("main")
+    ordered: list[Tag] = []
+    seen_ids: set[int] = set()
+
+    if isinstance(main_container, Tag):
+        for anchor in main_container.find_all("a", href=True):
+            if _is_inside_chrome(anchor):
+                continue
+            ordered.append(anchor)
+            seen_ids.add(id(anchor))
+
+    for anchor in soup.find_all("a", href=True):
+        if id(anchor) in seen_ids or _is_inside_chrome(anchor):
+            continue
+        ordered.append(anchor)
+        seen_ids.add(id(anchor))
+
+    return ordered
 
 
 def extract_first_allowed_url_from_soup(
@@ -113,11 +283,11 @@ def extract_first_allowed_url_from_soup(
     *,
     page_url: str = "",
 ) -> str | None:
-    """Return the first <a href> in HTML pointing directly (or via redirect param) to allowed_domains."""
+    """Return the first <a href> in HTML pointing directly (or via redirect param) to an allowed product URL."""
     if soup is None:
         return None
 
-    for anchor in soup.find_all("a", href=True):
+    for anchor in _iter_prioritized_anchors(soup):
         href = str(anchor["href"]).strip()
         if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
             continue
@@ -126,11 +296,11 @@ def extract_first_allowed_url_from_soup(
         if not href.startswith(("http://", "https://")):
             continue
 
-        if is_allowed_store_url(href, allowed_domains) and _is_non_homepage_url(href):
+        if is_allowed_store_url(href, allowed_domains) and is_valid_store_product_url(href):
             return href
 
         unwrapped = unwrap_redirect_param(href, allowed_domains)
-        if unwrapped and _is_non_homepage_url(unwrapped):
+        if unwrapped and is_valid_store_product_url(unwrapped):
             return unwrapped
 
     return None
@@ -140,17 +310,21 @@ def extract_candidate_cta_links_from_soup(
     soup: BeautifulSoup | None,
     *,
     page_url: str = "",
-    max_candidates: int = 3,
+    max_candidates: int = 6,
 ) -> list[str]:
-    """Identify up to `max_candidates` outbound CTA/redirector links inside an aggregator article."""
+    """Identify up to `max_candidates` outbound CTA/redirector links inside an aggregator article.
+
+    Prioritizes direct redirectors (e.g. canalte.ch, awin1.com) and specific intermediate offer pages
+    (e.g. ofertas.canaltech.com.br/<product-slug>/) inside the article body, skipping nav/menu links.
+    """
     if soup is None:
         return []
 
     page_host = (urlsplit(page_url).hostname or "").lower() if page_url else ""
-    candidates: list[str] = []
+    scored_candidates: list[tuple[int, int, str]] = []
     seen: set[str] = set()
 
-    for anchor in soup.find_all("a", href=True):
+    for idx, anchor in enumerate(_iter_prioritized_anchors(soup)):
         href = str(anchor["href"]).strip()
         if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
             continue
@@ -160,6 +334,8 @@ def extract_candidate_cta_links_from_soup(
             continue
         if href == page_url or href in seen:
             continue
+        if _is_ignored_aggregator_nav_url(href):
+            continue
 
         parts = urlsplit(href)
         host = (parts.hostname or "").lower()
@@ -167,51 +343,103 @@ def extract_candidate_cta_links_from_soup(
         text = anchor.get_text(" ", strip=True).lower()
         rel_tokens = {r.lower() for r in (anchor.get("rel") or [])}
 
-        is_known_cta_host = any(host == h or host.endswith(f".{h}") for h in _CTA_HOST_HINTS)
+        is_direct_redirector = any(_host_matches(host, h) for h in _DIRECT_REDIRECTOR_HOSTS)
+        is_intermediate_offer = _is_intermediate_deal_page(href)
         is_sponsored = "sponsored" in rel_tokens
         has_cta_text = any(hint in text for hint in _CTA_TEXT_HINTS)
         has_cta_path = any(hint in path for hint in _CTA_PATH_HINTS)
         is_external = bool(page_host) and host != page_host
 
-        if is_known_cta_host or is_sponsored or (has_cta_text and (is_external or has_cta_path)):
-            candidates.append(href)
-            seen.add(href)
-            if len(candidates) >= max_candidates:
-                break
+        if not (
+            is_direct_redirector
+            or is_intermediate_offer
+            or is_sponsored
+            or (has_cta_text and (is_external or has_cta_path))
+        ):
+            continue
 
-    return candidates
+        # Higher priority = tried first
+        priority = 0
+        if is_direct_redirector:
+            priority += 40
+        if is_intermediate_offer:
+            priority += 30
+        if "ir para a loja" in text or "pegar oferta" in text:
+            priority += 25
+        elif has_cta_text:
+            priority += 10
+        if is_sponsored:
+            priority += 5
+
+        scored_candidates.append((priority, -idx, href))
+        seen.add(href)
+
+    scored_candidates.sort(reverse=True)
+    return [href for _, _, href in scored_candidates[:max_candidates]]
 
 
 async def follow_redirects_to_final_url(
     url: str,
     client: httpx.AsyncClient,
     *,
+    allowed_domains: Sequence[str] = DEFAULT_ALLOWED_STORE_DOMAINS,
     headers: dict[str, str] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    max_hops: int = 8,
 ) -> str | None:
-    """Follow HTTP redirects (follow_redirects=True) without downloading large HTML bodies."""
+    """Follow HTTP 3xx redirects hop-by-hop and stop early once a final allowed store product URL is reached."""
     req_headers = build_realistic_headers(extra_headers=headers)
-    try:
-        async with client.stream(
-            "GET",
-            url,
-            headers=req_headers,
-            follow_redirects=True,
-            timeout=timeout,
-        ) as response:
-            final_url = str(response.url)
-            if response.status_code >= 400 and final_url == url:
-                logger.debug(
-                    "Redirect resolution returned error status without redirect",
-                    extra={"url": url, "status_code": response.status_code},
-                )
-            return final_url
-    except Exception as exc:
-        logger.debug(
-            "Failed to follow redirects for URL",
-            extra={"url": url, "error_type": type(exc).__name__, "error": str(exc)},
-        )
-        return None
+    current = url
+
+    for _ in range(max_hops):
+        # Unwrap embedded redirect parameters (e.g. awin1.com?...&ued=...) before making extra hops
+        unwrapped = unwrap_redirect_param(current, allowed_domains)
+        if unwrapped and is_final_store_url(unwrapped, allowed_domains):
+            return unwrapped
+
+        try:
+            async with client.stream(
+                "GET",
+                current,
+                headers=req_headers,
+                follow_redirects=False,
+                timeout=timeout,
+            ) as response:
+                if response.status_code in _HTTP_REDIRECT_STATUSES:
+                    location = (response.headers.get("location") or "").strip()
+                    if not location:
+                        return current
+                    next_url = urljoin(str(response.url), location)
+
+                    unwrapped_next = unwrap_redirect_param(next_url, allowed_domains)
+                    if unwrapped_next and is_final_store_url(unwrapped_next, allowed_domains):
+                        return unwrapped_next
+
+                    # Stop immediately once a redirect lands on a final allowed store product URL
+                    # (avoids slow/bot-blocked store page downloads on Amazon/ML)
+                    if is_final_store_url(next_url, allowed_domains) and is_valid_store_product_url(
+                        next_url
+                    ):
+                        return next_url
+
+                    current = next_url
+                    continue
+
+                final_url = str(response.url)
+                if response.status_code >= 400 and final_url == current:
+                    logger.debug(
+                        "Redirect resolution returned error status without redirect",
+                        extra={"url": current, "status_code": response.status_code},
+                    )
+                return final_url
+        except Exception as exc:
+            logger.debug(
+                "Failed to follow redirects for URL",
+                extra={"url": current, "error_type": type(exc).__name__, "error": str(exc)},
+            )
+            return current if current != url else None
+
+    return current
 
 
 async def finalize_allowed_store_url(
@@ -222,40 +450,147 @@ async def finalize_allowed_store_url(
     headers: dict[str, str] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> str | None:
-    """Follow redirects on a candidate URL and return a clean final URL ONLY if it is an allowed store."""
-    # First check if a redirect parameter already reveals an allowed URL
+    """Follow redirects on a candidate URL and return a clean final URL ONLY if it is an allowed store product."""
+    # First check if a redirect parameter already reveals an allowed product URL
     unwrapped = unwrap_redirect_param(candidate_url, allowed_domains)
     target = unwrapped or candidate_url
 
-    # Always follow redirects to expand shorteners (amzn.to, meli.la, /sec/) and confirm final host
+    # If target is already a direct non-shortener final store product URL, clean & return directly
+    if is_final_store_url(target, allowed_domains):
+        if not is_valid_store_product_url(target):
+            return None
+        return clean_url(target)
+
+    # Always follow redirects to expand shorteners (canalte.ch, amzn.to, meli.la, /sec/)
     resolved = await follow_redirects_to_final_url(
         target,
         client,
+        allowed_domains=allowed_domains,
         headers=headers,
         timeout=timeout,
     )
 
     if resolved:
-        # Handle chained redirect query parameter if final URL still wraps an allowed URL
         nested = unwrap_redirect_param(resolved, allowed_domains)
-        if nested and is_final_store_url(nested, allowed_domains):
+        if nested and is_final_store_url(nested, allowed_domains) and is_valid_store_product_url(nested):
             return clean_url(nested)
 
-        if is_final_store_url(resolved, allowed_domains):
+        if is_final_store_url(resolved, allowed_domains) and is_valid_store_product_url(resolved):
             return clean_url(resolved)
 
-        # If redirect landed on a disallowed domain (e.g. blog or other retailer), discard!
         if resolved != target:
             logger.debug(
-                "Resolved URL is outside allowed store domains; discarding",
+                "Resolved URL is outside allowed store domains or not a product page; discarding",
                 extra={"candidate_url": target, "resolved_url": resolved},
             )
             return None
 
-    # Fallback ONLY when target is ALREADY a direct non-shortener final store URL
-    # (e.g. Amazon/ML returned a transient network/bot error during redirect probe).
-    if is_final_store_url(target, allowed_domains):
-        return clean_url(target)
+    return None
+
+
+async def _fetch_and_extract_from_html_page(
+    page_url: str,
+    client: httpx.AsyncClient,
+    allowed_domains: Sequence[str],
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    depth: int = 0,
+    max_depth: int = 2,
+    visited: set[str] | None = None,
+) -> str | None:
+    """Fetch an aggregator article or intermediate deal page and resolve the underlying store product URL."""
+    if depth >= max_depth:
+        return None
+    if not page_url or not page_url.startswith(("http://", "https://")):
+        return None
+    if is_shortener_url(page_url):
+        return None
+
+    seen_pages = visited if visited is not None else set()
+    if page_url in seen_pages:
+        return None
+    seen_pages.add(page_url)
+
+    req_headers = build_realistic_headers(
+        extra_headers=headers,
+        accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    )
+    try:
+        article_resp = await client.get(
+            page_url,
+            headers=req_headers,
+            follow_redirects=True,
+            timeout=timeout,
+        )
+        article_resp.raise_for_status()
+    except Exception as exc:
+        logger.debug(
+            "Failed to fetch aggregator page for store link extraction",
+            extra={
+                "page_url": page_url,
+                "depth": depth,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+        )
+        return None
+
+    final_page_url = str(article_resp.url)
+    seen_pages.add(final_page_url)
+
+    if is_final_store_url(final_page_url, allowed_domains) and is_valid_store_product_url(
+        final_page_url
+    ):
+        return clean_url(final_page_url)
+
+    article_soup = BeautifulSoup(article_resp.text, "html.parser")
+
+    # 1. Direct/embedded allowed product link inside the page body (excludes /prime, /afiliados, etc.)
+    article_candidate = extract_first_allowed_url_from_soup(
+        article_soup, allowed_domains, page_url=final_page_url
+    )
+    if article_candidate:
+        resolved = await finalize_allowed_store_url(
+            article_candidate,
+            client,
+            allowed_domains,
+            headers=headers,
+            timeout=timeout,
+        )
+        if resolved:
+            return resolved
+
+    # 2. Prioritized CTA/redirector links (e.g. canalte.ch/op2/... or ofertas.canaltech.com.br/<slug>/)
+    article_cta_links = extract_candidate_cta_links_from_soup(
+        article_soup, page_url=final_page_url, max_candidates=6
+    )
+    for cta_url in article_cta_links:
+        if _is_intermediate_deal_page(cta_url):
+            # Follow intermediate offer page (e.g. Canaltech article -> ofertas.canaltech.com.br -> canalte.ch -> store)
+            nested_resolved = await _fetch_and_extract_from_html_page(
+                cta_url,
+                client,
+                allowed_domains,
+                headers=headers,
+                timeout=timeout,
+                depth=depth + 1,
+                max_depth=max_depth,
+                visited=seen_pages,
+            )
+            if nested_resolved:
+                return nested_resolved
+            continue
+
+        resolved = await finalize_allowed_store_url(
+            cta_url,
+            client,
+            allowed_domains,
+            headers=headers,
+            timeout=timeout,
+        )
+        if resolved:
+            return resolved
 
     return None
 
@@ -269,20 +604,18 @@ async def extract_and_resolve_store_url(
     headers: dict[str, str] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> str | None:
-    """Resolve a real Amazon BR or Mercado Livre URL from an RSS snippet, direct link, or article page.
+    """Resolve a real Amazon BR or Mercado Livre product URL from an RSS snippet, direct link, or article page.
 
     Resolution order:
-    1. First whitelisted URL found inside the RSS entry HTML (`rss_soup`).
+    1. First whitelisted product URL found inside the RSS entry HTML (`rss_soup`).
     2. `entry_url` itself if it already belongs to `allowed_domains` (or wraps one in query params).
-    3. Fetch the aggregator/news article page at `entry_url` (`follow_redirects=True`):
-       - If the page itself redirects onto an allowed store domain, use it.
-       - Otherwise parse the article HTML and pick the first link matching `allowed_domains`.
-       - As a final fallback, follow up to 3 outbound CTA/redirector links (e.g. ofertas.canaltech.com.br)
-         and accept the first one whose final destination lands on an allowed final store domain.
-    4. Always follow redirects (`follow_redirects=True`) on the extracted link to obtain the clean final URL.
-    5. Return None if no valid final Amazon BR or Mercado Livre URL is found.
+    3. Outbound CTA/redirector links inside `rss_soup` (including intermediate deal pages).
+    4. Fetch the aggregator/news article page at `entry_url` (supporting up to 2 hops for intermediate
+       deal pages such as `canaltech.com.br/...` -> `ofertas.canaltech.com.br/<slug>/` -> `canalte.ch/...`).
+    5. Follow HTTP redirects to obtain the clean final product URL, discarding institutional/non-product pages.
+    6. Return None if no valid final Amazon BR or Mercado Livre product URL is found.
     """
-    # 1. Check RSS HTML snippet for a direct whitelisted link
+    # 1. Check RSS HTML snippet for a direct whitelisted product link
     rss_candidate = extract_first_allowed_url_from_soup(
         rss_soup, allowed_domains, page_url=entry_url
     )
@@ -310,80 +643,42 @@ async def extract_and_resolve_store_url(
         if resolved:
             return resolved
 
-    # 3. Check if RSS HTML has a known aggregator CTA redirect link (e.g. ofertas.canaltech.com.br)
+    # 3. Check if RSS HTML has a known aggregator CTA redirect link
     rss_cta_links = extract_candidate_cta_links_from_soup(
-        rss_soup, page_url=entry_url, max_candidates=2
+        rss_soup, page_url=entry_url, max_candidates=3
     )
+    visited: set[str] = set()
     for cta_url in rss_cta_links:
-        resolved = await finalize_allowed_store_url(
-            cta_url,
-            client,
-            allowed_domains,
-            headers=headers,
-            timeout=timeout,
-        )
+        if _is_intermediate_deal_page(cta_url):
+            resolved = await _fetch_and_extract_from_html_page(
+                cta_url,
+                client,
+                allowed_domains,
+                headers=headers,
+                timeout=timeout,
+                depth=0,
+                max_depth=2,
+                visited=visited,
+            )
+        else:
+            resolved = await finalize_allowed_store_url(
+                cta_url,
+                client,
+                allowed_domains,
+                headers=headers,
+                timeout=timeout,
+            )
         if resolved:
             return resolved
 
-    # 4. Fetch aggregator/news article page to extract the real store link
-    if not entry_url or not entry_url.startswith(("http://", "https://")):
-        return None
-    if is_shortener_url(entry_url):
-        return None
-
-    req_headers = build_realistic_headers(
-        extra_headers=headers,
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    # 4. Fetch aggregator/news article page (with 2-hop support for intermediate deal pages)
+    return await _fetch_and_extract_from_html_page(
+        entry_url,
+        client,
+        allowed_domains,
+        headers=headers,
+        timeout=timeout,
+        depth=0,
+        max_depth=2,
+        visited=visited,
     )
-    try:
-        article_resp = await client.get(
-            entry_url,
-            headers=req_headers,
-            follow_redirects=True,
-            timeout=timeout,
-        )
-        article_resp.raise_for_status()
-    except Exception as exc:
-        logger.debug(
-            "Failed to fetch aggregator article page for store link extraction",
-            extra={"entry_url": entry_url, "error_type": type(exc).__name__, "error": str(exc)},
-        )
-        return None
-
-    final_page_url = str(article_resp.url)
-    if is_final_store_url(final_page_url, allowed_domains):
-        return clean_url(final_page_url)
-
-    article_soup = BeautifulSoup(article_resp.text, "html.parser")
-
-    # 4a. First direct/embedded allowed link inside the article HTML
-    article_candidate = extract_first_allowed_url_from_soup(
-        article_soup, allowed_domains, page_url=final_page_url
-    )
-    if article_candidate:
-        resolved = await finalize_allowed_store_url(
-            article_candidate,
-            client,
-            allowed_domains,
-            headers=headers,
-            timeout=timeout,
-        )
-        if resolved:
-            return resolved
-
-    # 4b. Fallback: follow up to 3 CTA/redirector links on the article page
-    article_cta_links = extract_candidate_cta_links_from_soup(
-        article_soup, page_url=final_page_url, max_candidates=3
-    )
-    for cta_url in article_cta_links:
-        resolved = await finalize_allowed_store_url(
-            cta_url,
-            client,
-            allowed_domains,
-            headers=headers,
-            timeout=timeout,
-        )
-        if resolved:
-            return resolved
-
-    return None

@@ -255,3 +255,124 @@ async def test_json_api_collector_filters_to_amazon_and_mercadolivre_only() -> N
     assert offer.coupon == "GPU10"
     assert offer.original_url == "https://www.amazon.com.br/dp/B0C8RTX406"
     assert offer.image_url == "https://cdn.exemplo.com/img/rtx4060.png"
+
+
+@pytest.mark.asyncio
+async def test_rss_collector_resolves_canaltech_two_hop_ofertas_and_canalte_ch_ignoring_nav_and_prime() -> None:
+    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <title>Canaltech</title>
+        <item>
+          <title>Ryzen 7 9700X tem corte de 32% e sai por R$ 1.672,93 na Amazon</title>
+          <link>https://canaltech.com.br/hardware/ryzen-7-9700x-barato-amazon/</link>
+          <description>Processador de R$ 2.459,00 por R$ 1.672,93 sem cupom direto no site.</description>
+        </item>
+        <item>
+          <title>Acer Nitro V15 com RTX 4050 por R$ 4.400,00 com cupom direto</title>
+          <link>https://canaltech.com.br/notebook/acer-nitro-v15-rtx-4050/</link>
+          <description>De R$ 8.999,00 por R$ 4.400,00 no site da Acer.</description>
+        </item>
+      </channel>
+    </rss>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://canaltech.com.br/rss/":
+            return httpx.Response(200, text=rss_xml, headers={"Content-Type": "application/xml"})
+
+        # Article 1 (Amazon): nav has 4 generic ofertas.canaltech.com.br links before the real article link
+        if url == "https://canaltech.com.br/hardware/ryzen-7-9700x-barato-amazon/":
+            html = """
+            <html><body>
+              <header><nav>
+                <a href="https://ofertas.canaltech.com.br/">Canaltech Ofertas</a>
+                <a href="https://ofertas.canaltech.com.br/categorias/">Categorias de Ofertas</a>
+                <a href="https://ofertas.canaltech.com.br/cupom-de-desconto/">Cupom de Desconto</a>
+                <a href="https://ofertas.canaltech.com.br/grupos-de-oferta/?utm_source=canaltech">Grupos de Oferta</a>
+              </nav></header>
+              <article>
+                <p>Confira a oferta:</p>
+                <a href="https://ofertas.canaltech.com.br/processador-amd-ryzen-7-9700x/?utm_source=ctup">
+                  Compre o AMD Ryzen 7 9700X por R$ 1.672,93 na Amazon
+                </a>
+              </article>
+            </body></html>
+            """
+            return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+        # Intermediate ofertas.canaltech.com.br page has Amazon Prime footer links + canalte.ch CTA
+        if url.startswith("https://ofertas.canaltech.com.br/processador-amd-ryzen-7-9700x/"):
+            html = """
+            <html><body>
+              <main>
+                <a href="https://www.amazon.com.br/prime?&tag=canaltech-ofertas-20">Assine Prime</a>
+                <a href="https://www.amazon.com.br/associadosprime?tag=canaltech-netflix-20">Clique aqui</a>
+                <a href="https://canalte.ch/op2/6d03">Ir para a loja</a>
+              </main>
+            </body></html>
+            """
+            return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+        if url == "https://canalte.ch/op2/6d03":
+            return httpx.Response(
+                301,
+                headers={
+                    "Location": "https://www.amazon.com.br/PROCESSADOR-AM5-RYZEN-7-9700X/dp/B0D6NMDNNX/?&tag=canaltech-ofertas-20"
+                },
+            )
+
+        # Article 2 (Acer store via Awin): must be discarded because br-store.acer.com is not in whitelist
+        if url == "https://canaltech.com.br/notebook/acer-nitro-v15-rtx-4050/":
+            html = """
+            <html><body>
+              <article>
+                <a href="https://ofertas.canaltech.com.br/notebook-acer-nitro-v15/?utm_source=ctup">
+                  Compre o Acer Nitro V15 no site da Acer
+                </a>
+              </article>
+            </body></html>
+            """
+            return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+        if url.startswith("https://ofertas.canaltech.com.br/notebook-acer-nitro-v15/"):
+            html = '<html><body><main><a href="https://canalte.ch/op2/6cyj">Ir para a loja</a></main></body></html>'
+            return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+        if url == "https://canalte.ch/op2/6cyj":
+            return httpx.Response(
+                301,
+                headers={
+                    "Location": "https://www.awin1.com/cread.php?awinmid=18878&ued=https%3A%2F%2Fbr-store.acer.com%2Fnotebook-acer-nitro-v15%2Fp"
+                },
+            )
+
+        if url.startswith("https://www.awin1.com/"):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://br-store.acer.com/notebook-acer-nitro-v15/p"},
+            )
+
+        if url.startswith("https://br-store.acer.com/"):
+            return httpx.Response(200, text="<html>Acer Store</html>")
+
+        return httpx.Response(404)
+
+    source = SourceConfig(
+        name="canaltech_rss",
+        type="rss",
+        url="https://canaltech.com.br/rss/",
+    )
+    collector = RSSCollector(source)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        offers = await collector.collect(client)
+
+    assert len(offers) == 1
+    offer = offers[0]
+    assert offer.store == "Amazon"
+    assert offer.original_url == "https://www.amazon.com.br/dp/B0D6NMDNNX"
+    assert offer.price == 1672.93
+    assert offer.old_price == 2459.0
+    assert offer.coupon is None  # "cupom direto" must NOT be extracted as a coupon code

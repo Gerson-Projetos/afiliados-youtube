@@ -238,6 +238,37 @@ def extract_prices_from_text(text: str) -> tuple[float | None, float | None]:
     return current_price, old_price
 
 
+_COUPON_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "APLICADO",
+        "AQUI",
+        "ATIVO",
+        "COM",
+        "DA",
+        "DE",
+        "DESCONTO",
+        "DIRETO",
+        "DISPONIVEL",
+        "DO",
+        "ESPECIAL",
+        "ESTA",
+        "EXCLUSIVO",
+        "GRATIS",
+        "LOJA",
+        "NA",
+        "NO",
+        "OFICIAL",
+        "PARA",
+        "PIX",
+        "POR",
+        "QUE",
+        "SEM",
+        "SITE",
+        "TEM",
+    }
+)
+
+
 def extract_coupon_from_text(text: str) -> str | None:
     """Extract coupon code if explicitly announced in deal text."""
     if not text:
@@ -246,8 +277,8 @@ def extract_coupon_from_text(text: str) -> str | None:
     if not match:
         return None
     candidate = match.group(1).strip().upper()
-    # Ignore false positives like common Portuguese words
-    if candidate in {"APLICADO", "ATIVO", "GRATIS", "DESCONTO", "NO", "NA", "DE", "DA", "DO"}:
+    # Ignore false positives like common Portuguese words (e.g. "cupom direto no site")
+    if candidate in _COUPON_STOPWORDS:
         return None
     return candidate
 
