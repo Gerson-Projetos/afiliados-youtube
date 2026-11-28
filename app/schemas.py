@@ -62,11 +62,11 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "degraded", "error"]
     timestamp: datetime
     database: ComponentHealth
-    ollama: ComponentHealth
+    gemini: ComponentHealth
 
 
-class OllamaFilterResult(BaseModel):
-    """Strict structured output expected from Ollama qwen2.5:7b."""
+class GeminiFilterResult(BaseModel):
+    """Strict structured JSON output expected from Google Gemini API."""
 
     is_tech_hardware: bool
     category: OfferCategory = "Outro"

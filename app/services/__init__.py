@@ -1,9 +1,9 @@
 from app.services.affiliate import AffiliateConverter, clean_url, generate_external_hash
-from app.services.ollama_filter import OllamaFilterService
+from app.services.gemini_filter import GeminiFilterService
 
 __all__ = [
     "AffiliateConverter",
-    "OllamaFilterService",
+    "GeminiFilterService",
     "clean_url",
     "generate_external_hash",
 ]

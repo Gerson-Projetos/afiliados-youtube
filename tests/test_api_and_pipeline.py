@@ -15,9 +15,9 @@ from app.config import Settings
 from app.database import create_db_engine, get_db, init_db
 from app.main import create_app
 from app.models import Offer, OfferStatus, utc_now
-from app.schemas import OllamaFilterResult
+from app.schemas import GeminiFilterResult
 from app.services.affiliate import AffiliateConverter
-from app.services.ollama_filter import OllamaFilterService
+from app.services.gemini_filter import GeminiFilterService
 from app.services.pipeline import DealPipeline
 
 
@@ -38,22 +38,22 @@ class FailingCollector(BaseCollector):
         raise httpx.ReadTimeout("Simulated timeout")
 
 
-class FakeOllamaFilter(OllamaFilterService):
-    def __init__(self, settings: Settings, mapping: dict[str, OllamaFilterResult]) -> None:
+class FakeGeminiFilter(GeminiFilterService):
+    def __init__(self, settings: Settings, mapping: dict[str, GeminiFilterResult]) -> None:
         super().__init__(settings)
         self.mapping = mapping
         self.calls: list[str] = []
 
-    async def evaluate_offer(self, offer: RawOffer, client: httpx.AsyncClient) -> OllamaFilterResult:
+    async def evaluate_offer(self, offer: RawOffer) -> GeminiFilterResult:
         self.calls.append(offer.title)
         return self.mapping[offer.title]
 
-    async def check_health(self, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+    async def check_health(self) -> dict[str, Any]:
         return {
             "ok": True,
-            "model": self.settings.ollama_model,
+            "model": self.settings.gemini_model,
             "model_available": True,
-            "detail": "Mock Ollama healthy",
+            "detail": "Mock Gemini API healthy",
         }
 
 
@@ -86,13 +86,13 @@ async def test_pipeline_fault_isolation_and_72h_price_drop_rule(tmp_path: Path) 
         price=49.90,
     )
 
-    fake_ollama = FakeOllamaFilter(
+    fake_gemini = FakeGeminiFilter(
         settings,
         {
-            good_offer.title: OllamaFilterResult(
+            good_offer.title: GeminiFilterResult(
                 is_tech_hardware=True, category="SSD", hype_score=9, reason="Ótimo NVMe Gen4"
             ),
-            bad_offer.title: OllamaFilterResult(
+            bad_offer.title: GeminiFilterResult(
                 is_tech_hardware=False, category="Outro", hype_score=2, reason="Não é hardware"
             ),
         },
@@ -100,7 +100,7 @@ async def test_pipeline_fault_isolation_and_72h_price_drop_rule(tmp_path: Path) 
     pipeline = DealPipeline(
         settings=settings,
         session_factory=TestSession,
-        ollama_filter=fake_ollama,
+        gemini_filter=fake_gemini,
         affiliate_converter=AffiliateConverter(settings),
     )
 
@@ -113,9 +113,9 @@ async def test_pipeline_fault_isolation_and_72h_price_drop_rule(tmp_path: Path) 
     assert stats1.sources_failed == 1
     assert stats1.saved_pending == 1
     assert stats1.saved_rejected == 1
-    assert len(fake_ollama.calls) == 2
+    assert len(fake_gemini.calls) == 2
 
-    # Run 2: same SSD with only 2% price drop (392.00 > 380.00) -> MUST be skipped without calling Ollama
+    # Run 2: same SSD with only 2% price drop (392.00 > 380.00) -> MUST be skipped without calling Gemini
     slightly_cheaper = RawOffer(
         title=good_offer.title,
         store="Amazon",
@@ -124,9 +124,9 @@ async def test_pipeline_fault_isolation_and_72h_price_drop_rule(tmp_path: Path) 
     )
     stats2 = await pipeline.run([StaticCollector("ok_feed", [slightly_cheaper])], run_id="run-2")
     assert stats2.skipped_duplicates == 1
-    assert len(fake_ollama.calls) == 2  # Ollama was not called again
+    assert len(fake_gemini.calls) == 2  # Gemini was not called again
 
-    # Run 3: same SSD with 10% price drop (360.00 <= 380.00) -> MUST update offer and call Ollama
+    # Run 3: same SSD with 10% price drop (360.00 <= 380.00) -> MUST update offer and call Gemini
     much_cheaper = RawOffer(
         title=good_offer.title,
         store="Amazon",
@@ -135,7 +135,7 @@ async def test_pipeline_fault_isolation_and_72h_price_drop_rule(tmp_path: Path) 
     )
     stats3 = await pipeline.run([StaticCollector("ok_feed", [much_cheaper])], run_id="run-3")
     assert stats3.updated_offers == 1
-    assert len(fake_ollama.calls) == 3
+    assert len(fake_gemini.calls) == 3
 
     with TestSession() as db:
         saved = db.execute(select(Offer).where(Offer.title == good_offer.title)).scalar_one()
@@ -165,11 +165,11 @@ def test_api_endpoints_auth_ordering_and_mark_posted(tmp_path: Path) -> None:
     init_db(engine)
     TestSession = sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
 
-    fake_ollama = FakeOllamaFilter(settings, {})
+    fake_gemini = FakeGeminiFilter(settings, {})
     app = create_app(
         settings=settings,
         session_factory=TestSession,
-        ollama_filter=fake_ollama,
+        gemini_filter=fake_gemini,
         init_database=False,
     )
 
@@ -227,13 +227,13 @@ def test_api_endpoints_auth_ordering_and_mark_posted(tmp_path: Path) -> None:
         db.commit()
 
     with TestClient(app) as client:
-        # 1. Health check verifies WAL mode and Ollama
+        # 1. Health check verifies WAL mode and Gemini API
         health_resp = client.get("/health")
         assert health_resp.status_code == 200
         health_data = health_resp.json()
         assert health_data["status"] == "ok"
         assert health_data["database"]["journal_mode"].lower() == "wal"
-        assert health_data["ollama"]["ok"] is True
+        assert health_data["gemini"]["ok"] is True
 
         # 2. Auth enforcement
         unauth_resp = client.get("/offers/pending")

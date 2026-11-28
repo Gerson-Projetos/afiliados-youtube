@@ -25,7 +25,7 @@ from app.schemas import (
 )
 from app.security import verify_api_key
 from app.services.affiliate import AffiliateConverter
-from app.services.ollama_filter import OllamaFilterService
+from app.services.gemini_filter import GeminiFilterService
 from app.services.pipeline import DealPipeline
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ def create_app(
     *,
     settings: Settings | None = None,
     session_factory=SessionLocal,
-    ollama_filter: OllamaFilterService | None = None,
+    gemini_filter: GeminiFilterService | None = None,
     affiliate_converter: AffiliateConverter | None = None,
     init_database: bool = True,
 ) -> FastAPI:
@@ -46,12 +46,12 @@ def create_app(
         log_format=active_settings.log_format,
     )
 
-    active_ollama = ollama_filter or OllamaFilterService(active_settings)
+    active_gemini = gemini_filter or GeminiFilterService(active_settings)
     active_affiliate = affiliate_converter or AffiliateConverter(active_settings)
     pipeline = DealPipeline(
         settings=active_settings,
         session_factory=session_factory,
-        ollama_filter=active_ollama,
+        gemini_filter=active_gemini,
         affiliate_converter=active_affiliate,
     )
 
@@ -64,7 +64,7 @@ def create_app(
             extra={
                 "app_name": active_settings.app_name,
                 "environment": active_settings.environment,
-                "ollama_model": active_settings.ollama_model,
+                "gemini_model": active_settings.gemini_model,
             },
         )
         yield
@@ -74,14 +74,14 @@ def create_app(
         title=active_settings.app_name,
         version=active_settings.app_version,
         description=(
-            "Microsserviço de coleta, curadoria via Ollama (qwen2.5:7b) e conversão de "
+            "Microsserviço de coleta, curadoria via Google Gemini API e conversão de "
             "links de afiliados de hardware e tecnologia no Brasil para integração com n8n/Telegram."
         ),
         lifespan=lifespan,
     )
 
     application.state.settings = active_settings
-    application.state.ollama_filter = active_ollama
+    application.state.gemini_filter = active_gemini
     application.state.affiliate_converter = active_affiliate
     application.state.pipeline = pipeline
 
@@ -94,7 +94,7 @@ def create_app(
         "/health",
         response_model=HealthResponse,
         tags=["Observability"],
-        summary="Verifica saúde da API, SQLite (WAL) e conexão com Ollama",
+        summary="Verifica saúde da API, SQLite (WAL) e conexão com Google Gemini API",
     )
     async def health_check(
         request: Request,
@@ -112,20 +112,20 @@ def create_app(
             logger.error("Database health check failed", extra={"error": str(exc)})
             db_health = ComponentHealth(ok=False, detail=str(exc))
 
-        # 2. Ollama health
-        ollama_service: OllamaFilterService = request.app.state.ollama_filter
-        ollama_info = await ollama_service.check_health()
-        ollama_health = ComponentHealth(
-            ok=bool(ollama_info.get("ok")),
-            model=ollama_info.get("model"),
-            model_available=ollama_info.get("model_available"),
-            detail=ollama_info.get("detail"),
+        # 2. Gemini API health
+        gemini_service: GeminiFilterService = request.app.state.gemini_filter
+        gemini_info = await gemini_service.check_health()
+        gemini_health = ComponentHealth(
+            ok=bool(gemini_info.get("ok")),
+            model=gemini_info.get("model"),
+            model_available=gemini_info.get("model_available"),
+            detail=gemini_info.get("detail"),
         )
 
         if not db_health.ok:
             overall_status = "error"
             http_status = status.HTTP_503_SERVICE_UNAVAILABLE
-        elif not ollama_health.ok or not ollama_health.model_available:
+        elif not gemini_health.ok or not gemini_health.model_available:
             overall_status = "degraded"
             http_status = status.HTTP_200_OK
         else:
@@ -136,7 +136,7 @@ def create_app(
             status=overall_status,
             timestamp=utc_now(),
             database=db_health,
-            ollama=ollama_health,
+            gemini=gemini_health,
         )
         return JSONResponse(status_code=http_status, content=payload.model_dump(mode="json"))
 
@@ -146,7 +146,7 @@ def create_app(
         status_code=status.HTTP_202_ACCEPTED,
         dependencies=[Depends(verify_api_key)],
         tags=["Scraper"],
-        summary="Dispara coleta de ofertas e filtro via Ollama em background",
+        summary="Dispara coleta de ofertas e filtro via Google Gemini em background",
     )
     async def trigger_scrape(
         request: Request,

@@ -14,7 +14,7 @@ from app.collectors.base import BaseCollector, RawOffer
 from app.config import Settings
 from app.models import Offer, OfferStatus, utc_now
 from app.services.affiliate import AffiliateConverter, generate_external_hash
-from app.services.ollama_filter import OllamaFilterService
+from app.services.gemini_filter import GeminiFilterService
 
 logger = logging.getLogger(__name__)
 
@@ -67,18 +67,18 @@ def should_process_offer(
 
 
 class DealPipeline:
-    """Orchestrates collecting, deduplicating, affiliate conversion, Ollama filtering, and persistence."""
+    """Orchestrates collecting, deduplicating, affiliate conversion, Gemini filtering, and persistence."""
 
     def __init__(
         self,
         settings: Settings,
         session_factory: Callable[[], Session],
-        ollama_filter: OllamaFilterService,
+        gemini_filter: GeminiFilterService,
         affiliate_converter: AffiliateConverter,
     ) -> None:
         self.settings = settings
         self.session_factory = session_factory
-        self.ollama_filter = ollama_filter
+        self.gemini_filter = gemini_filter
         self.affiliate_converter = affiliate_converter
         self._lock = asyncio.Lock()
 
@@ -104,16 +104,12 @@ class DealPipeline:
             )
 
             scrape_timeout = httpx.Timeout(self.settings.http_timeout_seconds)
-            ollama_timeout = httpx.Timeout(self.settings.ollama_timeout_seconds)
 
-            async with (
-                httpx.AsyncClient(
-                    timeout=scrape_timeout,
-                    follow_redirects=True,
-                    max_redirects=self.settings.http_max_redirects,
-                ) as scrape_client,
-                httpx.AsyncClient(timeout=ollama_timeout) as ollama_client,
-            ):
+            async with httpx.AsyncClient(
+                timeout=scrape_timeout,
+                follow_redirects=True,
+                max_redirects=self.settings.http_max_redirects,
+            ) as scrape_client:
                 # Phase 1: Collect from every enabled source with fault isolation
                 batch_by_hash: dict[str, RawOffer] = {}
 
@@ -144,7 +140,7 @@ class DealPipeline:
                             },
                         )
 
-                # Phase 2: Deduplicate, convert affiliate URLs, filter via Ollama, persist
+                # Phase 2: Deduplicate, convert affiliate URLs, filter via Gemini API, persist
                 db = self.session_factory()
                 try:
                     for ext_hash, raw_offer in batch_by_hash.items():
@@ -152,7 +148,6 @@ class DealPipeline:
                             db=db,
                             ext_hash=ext_hash,
                             raw_offer=raw_offer,
-                            ollama_client=ollama_client,
                             stats=stats,
                         )
                 finally:
@@ -180,7 +175,6 @@ class DealPipeline:
         db: Session,
         ext_hash: str,
         raw_offer: RawOffer,
-        ollama_client: httpx.AsyncClient,
         stats: PipelineStats,
     ) -> None:
         now = utc_now()
@@ -210,13 +204,13 @@ class DealPipeline:
         # Convert affiliate link before saving
         affiliate_url = self.affiliate_converter.convert(raw_offer.original_url)
 
-        # Evaluate deal quality using local Ollama instance
+        # Evaluate deal quality using Google Gemini API
         try:
-            evaluation = await self.ollama_filter.evaluate_offer(raw_offer, ollama_client)
+            evaluation = await self.gemini_filter.evaluate_offer(raw_offer)
         except Exception as exc:
             stats.llm_errors += 1
             logger.error(
-                "Ollama filtering failed for offer; skipping persistence",
+                "Gemini filtering failed for offer; skipping persistence",
                 extra={
                     "run_id": stats.run_id,
                     "title": raw_offer.title[:120],
@@ -226,7 +220,7 @@ class DealPipeline:
             )
             return
 
-        approved = self.ollama_filter.is_approved(evaluation)
+        approved = self.gemini_filter.is_approved(evaluation)
         new_status = OfferStatus.PENDING.value if approved else OfferStatus.REJECTED.value
 
         try:

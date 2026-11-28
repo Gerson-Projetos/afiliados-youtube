@@ -1,48 +1,32 @@
 services:
-  ollama:
-    image: ollama/ollama:latest
-    container_name: ollama
-    restart: unless-stopped
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-    environment:
-      # Otimizado para VPS Linux (8 vCPUs, 32GB RAM, sem GPU)
-      - OLLAMA_NUM_PARALLEL=1
-      - OLLAMA_MAX_LOADED_MODELS=1
-      - OLLAMA_KEEP_ALIVE=15m
-      - OLLAMA_FLASH_ATTENTION=1
-    networks:
-      - deals-net
-    healthcheck:
-      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 20s
-
   deals-api:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: deals-api
     restart: unless-stopped
+    # Limites de recursos para servidor local Ubuntu (Ryzen 5 2500U / 12GB RAM)
+    # compartilhado com n8n e Grafana
+    cpus: "1.0"
+    mem_limit: "512m"
     ports:
       - "8001:8001"
     env_file:
       - .env
     environment:
-      - OLLAMA_BASE_URL=http://ollama:11434
       - DATABASE_URL=sqlite:////app/data/deals.db
+      - TMPDIR=/app/tmp
+      - TEMP_DIR=/app/tmp
+      - MEDIA_DIR=/app/media
     volumes:
       - deals_data:/app/data
+      # Arquivos temporários e mídia gravados no HD de 1TB (evita desgaste/lotação do SSD 128GB)
+      - ${HD_STORAGE_PATH:-/mnt/hd1tb/afiliados-youtube}/tmp:/app/tmp
+      - ${HD_STORAGE_PATH:-/mnt/hd1tb/afiliados-youtube}/media:/app/media
       - ./sources.json:/app/sources.json:ro
-    depends_on:
-      ollama:
-        condition: service_healthy
     networks:
       - deals-net
+      - n8n-net
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
       interval: 30s
@@ -51,9 +35,13 @@ services:
       start_period: 15s
 
 volumes:
-  ollama_data:
   deals_data:
 
 networks:
   deals-net:
     driver: bridge
+  # Rede Docker externa onde o container do n8n local já está rodando.
+  # Permite comunicação direta via http://deals-api:8001 sem passar pela interface externa.
+  n8n-net:
+    external: true
+    name: ${N8N_DOCKER_NETWORK:-n8n_default}

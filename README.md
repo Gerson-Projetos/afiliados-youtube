@@ -1,6 +1,8 @@
 # BR Tech Deals Affiliate API
 
-Microsserviço em **Python 3.11 + FastAPI** containerizado em Docker para coletar ofertas de tecnologia e hardware no Brasil (SSDs, GPUs, memórias, periféricos, monitores e notebooks), filtrar promoções reais usando **Ollama (`qwen2.5:7b`)** rodando localmente na mesma VPS, converter links de afiliado e expor uma API pronta para consumo por um **n8n externo** postar no Telegram.
+Microsserviço em **Python 3.11 + FastAPI** containerizado em Docker para coletar ofertas de tecnologia e hardware no Brasil (SSDs, GPUs, memórias, periféricos, monitores e notebooks), filtrar promoções reais usando a **API do Google Gemini (`google-genai`, padrão `gemini-2.5-flash`)**, converter links de afiliado e expor uma API pronta para consumo pelo **n8n local** (via rede Docker compartilhada) postar no Telegram.
+
+O projeto foi otimizado para rodar 100% em um **servidor local Ubuntu** (Notebook Ryzen 5 2500U, 12GB RAM, SSD 128GB + HD 1TB) compartilhado com **n8n** e **Grafana** em Docker, com limites de CPU/RAM e armazenamento de arquivos temporários/mídia redirecionado para o HD de 1TB (`HD_STORAGE_PATH`).
 
 ---
 
@@ -18,15 +20,16 @@ Fontes Públicas (RSS / JSON APIs)
         │  - Amazon BR -> ?tag={AMAZON_AFFILIATE_TAG}
         │  - Hooks prontos para Mercado Livre e Shopee
         ▼
-  Filtro LLM Local (app/services/ollama_filter.py -> http://ollama:11434)
-        │  - JSON estrito com qwen2.5:7b
+  Filtro LLM via Google Gemini API (app/services/gemini_filter.py -> google-genai)
+        │  - JSON estrito com gemini-2.5-flash (configurável via GEMINI_MODEL)
         │  - is_tech_hardware=false ou hype_score < 6 -> status="rejected"
         │  - Aprovadas -> status="pending"
         ▼
   SQLite com WAL ativado (app/database.py + app/models.py)
+  Arquivos temporários / mídia -> HD de 1TB (${HD_STORAGE_PATH})
         │
-        ▼  REST API protegida por X-API-Key (porta 8001)
-  n8n externo ──► Telegram
+        ▼  REST API protegida por X-API-Key (rede Docker externa do n8n + porta 8001)
+  n8n local (http://deals-api:8001) ──► Telegram
 ```
 
 ### Estrutura do Projeto
@@ -38,7 +41,7 @@ Fontes Públicas (RSS / JSON APIs)
 │   ├── config.py                   # Configurações tipadas via .env (pydantic-settings)
 │   ├── database.py                 # Engine SQLAlchemy + SQLite WAL PRAGMAs
 │   ├── models.py                   # Tabela `offers` e enum `OfferStatus`
-│   ├── schemas.py                  # Contratos Pydantic (requests, responses e Ollama JSON)
+│   ├── schemas.py                  # Contratos Pydantic (requests, responses e Gemini JSON)
 │   ├── security.py                 # Validação constant-time do header X-API-Key
 │   ├── logging_config.py           # Logs estruturados em JSON
 │   ├── collectors/
@@ -48,21 +51,40 @@ Fontes Públicas (RSS / JSON APIs)
 │   │   └── registry.py             # Carregador de sources.json + RSS_FEEDS
 │   └── services/
 │       ├── affiliate.py            # Limpeza de URL, hash determinístico, Amazon/ML/Shopee
-│       ├── ollama_filter.py        # Cliente assíncrono do Ollama com validação estrita
+│       ├── gemini_filter.py        # Cliente assíncrono Google Gemini (`google-genai`) com JSON estrito
 │       └── pipeline.py             # Orquestração, isolamento de falhas e regra das 72h / -5%
 ├── tests/                          # Testes unitários e de integração (pytest)
 ├── sources.json                    # Fontes configuráveis de coleta (RSS e JSON API)
-├── Dockerfile                      # Imagem enxuta python:3.11-slim (usuário não-root)
-├── docker-compose.yml              # Serviços `deals-api` (8001) + `ollama` (11434)
+├── Dockerfile                      # Imagem enxuta python:3.11-slim (usuário não-root UID 1000)
+├── docker-compose.yml              # Serviço `deals-api` (1 vCPU / 512MB RAM, HD 1TB, rede n8n)
 ├── requirements.txt
 └── .env.example
 ```
 
 ---
 
-## Deploy na VPS Linux (Ubuntu 8 vCPUs / 32GB RAM / sem GPU)
+## Deploy no Servidor Local Ubuntu (Ryzen 5 2500U / 12GB RAM / SSD 128GB + HD 1TB)
 
-### 1. Configurar variáveis de ambiente
+### 1. Descobrir o nome da rede Docker do n8n
+
+No servidor Ubuntu, verifique qual rede Docker o container do `n8n` utiliza:
+
+```bash
+docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' n8n
+```
+
+Anote esse nome (ex.: `n8n_default` ou `infra_net`) para preencher `N8N_DOCKER_NETWORK` no `.env`.
+
+### 2. Preparar os diretórios no HD de 1TB
+
+Crie os diretórios de arquivos temporários e mídia no ponto de montagem do HD de 1TB com permissão para o usuário não-root do container (`UID/GID 1000`):
+
+```bash
+sudo mkdir -p /mnt/hd1tb/afiliados-youtube/tmp /mnt/hd1tb/afiliados-youtube/media
+sudo chown -R 1000:1000 /mnt/hd1tb/afiliados-youtube
+```
+
+### 3. Configurar variáveis de ambiente
 
 ```bash
 cp .env.example .env
@@ -71,24 +93,22 @@ openssl rand -hex 32
 ```
 
 Edite o arquivo `.env` e defina pelo menos:
-- `API_KEY`: chave gerada acima (será usada no n8n no header `X-API-Key`).
+- `API_KEY`: chave gerada acima (usada no n8n no header `X-API-Key`).
+- `GEMINI_API_KEY`: sua chave da API do Google Gemini (crie em Google AI Studio).
+- `GEMINI_MODEL`: modelo desejado (padrão `gemini-2.5-flash`).
 - `AMAZON_AFFILIATE_TAG`: sua tag de associado da Amazon Brasil (ex.: `meucanaltech-20`).
+- `HD_STORAGE_PATH`: caminho no HD de 1TB (ex.: `/mnt/hd1tb/afiliados-youtube`).
+- `N8N_DOCKER_NETWORK`: nome da rede Docker externa do `n8n`.
 
-### 2. Subir os containers
+### 4. Subir o container
 
 ```bash
 docker compose up -d --build
 ```
 
-### 3. Baixar o modelo `qwen2.5:7b` no Ollama (primeira execução)
+> **Limites de recursos:** `deals-api` está limitado a `cpus: "1.0"` e `mem_limit: "512m"` no `docker-compose.yml` para conviver com folga ao lado do `n8n` e do `Grafana` sem travar o notebook. Caso um worker de vídeo com FFmpeg seja adicionado no futuro, utilize `cpus: "2.0"`, `mem_limit: "1500m"` e as flags `-threads 3 -preset veryfast` no FFmpeg.
 
-```bash
-docker exec -it ollama ollama pull qwen2.5:7b
-```
-
-> **Dica de performance (sem GPU):** Em uma VPS com 8 vCPUs e 32GB de RAM, o `qwen2.5:7b` quantizado ocupa ~4.7GB de RAM e processa cada oferta em alguns segundos. O `docker-compose.yml` e o `.env.example` já vêm ajustados com `OLLAMA_NUM_PARALLEL=1` e `OLLAMA_CONCURRENCY=1` para evitar disputa de CPU.
-
-### 4. Configurar fontes em `sources.json` (ou `.env`)
+### 5. Configurar fontes em `sources.json` (ou `.env`)
 
 - Edite `sources.json` para habilitar/desabilitar feeds RSS ou cadastrar endpoints JSON públicos (com suporte a `items_path` e `mapping` em dot-notation).
 - Você também pode adicionar feeds RSS rapidamente via `.env` usando `RSS_FEEDS=https://feed1.xml,https://feed2.xml`.
@@ -107,7 +127,7 @@ export API_KEY="troque-por-uma-chave-secreta-bem-forte"
 
 ### 1. Healthcheck (`GET /health`)
 
-Verifica saúde da API, conectividade e modo `WAL` do SQLite, e status do Ollama + disponibilidade do modelo `qwen2.5:7b`:
+Verifica saúde da API, conectividade e modo `WAL` do SQLite, e conectividade com a API do Google Gemini + disponibilidade do modelo configurado:
 
 ```bash
 curl -s "${API_URL}/health" | jq .
@@ -117,7 +137,7 @@ Exemplo de resposta:
 ```json
 {
   "status": "ok",
-  "timestamp": "2026-11-26T21:00:00Z",
+  "timestamp": "2026-11-27T17:30:00Z",
   "database": {
     "ok": true,
     "detail": "Database reachable",
@@ -125,11 +145,11 @@ Exemplo de resposta:
     "model": null,
     "model_available": null
   },
-  "ollama": {
+  "gemini": {
     "ok": true,
-    "detail": "Ollama reachable and model available",
+    "detail": "Gemini API reachable and model available",
     "journal_mode": null,
-    "model": "qwen2.5:7b",
+    "model": "gemini-2.5-flash",
     "model_available": true
   }
 }
@@ -137,7 +157,7 @@ Exemplo de resposta:
 
 ### 2. Disparar Coleta e Filtro (`POST /scrape/run`)
 
-Executa coletores + conversão de afiliados + curadoria via Ollama em background (`BackgroundTasks`):
+Executa coletores + conversão de afiliados + curadoria via Google Gemini em background (`BackgroundTasks`):
 
 ```bash
 curl -s -X POST "${API_URL}/scrape/run" \
@@ -175,15 +195,17 @@ curl -s -X POST "${API_URL}/offers/1/mark-posted" \
 
 ---
 
-## Fluxo Recomendado no n8n
+## Fluxo Recomendado no n8n Local
+
+Como o container `deals-api` está conectado diretamente à rede Docker externa do `n8n`, utilize o hostname interno `deals-api` (sem precisar expor para a internet):
 
 1. **Workflow de Coleta (Schedule Trigger a cada 15–30 min):**
-   - HTTP Request `POST http://<IP_VPS>:8001/scrape/run` com header `X-API-Key`.
+   - HTTP Request `POST http://deals-api:8001/scrape/run` com header `X-API-Key`.
 2. **Workflow de Postagem no Telegram (Schedule Trigger a cada 10–15 min):**
-   - HTTP Request `GET http://<IP_VPS>:8001/offers/pending?limit=3` com header `X-API-Key`.
+   - HTTP Request `GET http://deals-api:8001/offers/pending?limit=3` com header `X-API-Key`.
    - Split Out em `offers`.
    - Nó Telegram envia `title`, `price`, `old_price`, `coupon`, `category`, `hype_score` e `affiliate_url` (com `image_url`).
-   - HTTP Request `POST http://<IP_VPS>:8001/offers/{{ $json.id }}/mark-posted` com header `X-API-Key`.
+   - HTTP Request `POST http://deals-api:8001/offers/{{ $json.id }}/mark-posted` com header `X-API-Key`.
 
 ---
 

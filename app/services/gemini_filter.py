@@ -7,15 +7,26 @@ import re
 import unicodedata
 from typing import Any
 
-import httpx
+from google import genai
+from google.genai import types
 
 from app.collectors.base import RawOffer
 from app.config import Settings
-from app.schemas import OfferCategory, OllamaFilterResult
+from app.schemas import GeminiFilterResult, OfferCategory
 
 logger = logging.getLogger(__name__)
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.DOTALL)
+
+_PLACEHOLDER_API_KEYS: frozenset[str] = frozenset(
+    {
+        "",
+        "coloque-sua-chave-api-do-gemini-aqui",
+        "your-gemini-api-key",
+        "changeme",
+        "change-me",
+    }
+)
 
 _VALID_CATEGORIES: dict[str, OfferCategory] = {
     "gpu": "GPU",
@@ -62,7 +73,7 @@ def _normalize_category(raw_category: Any) -> OfferCategory:
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
-    """Parse strict JSON from Ollama response, tolerating accidental fences or surrounding text."""
+    """Parse strict JSON from Gemini response, tolerating accidental fences or surrounding text."""
     cleaned = _CODE_FENCE_RE.sub("", raw_text.strip()).strip()
     try:
         parsed = json.loads(cleaned)
@@ -78,15 +89,55 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
         if isinstance(parsed, dict):
             return parsed
 
-    raise ValueError(f"Ollama returned non-JSON payload: {raw_text[:200]!r}")
+    raise ValueError(f"Gemini returned non-JSON payload: {raw_text[:200]!r}")
 
 
-class OllamaFilterService:
-    """Evaluates deal relevance and hype score using a local Ollama LLM instance."""
+def _coerce_result(payload: dict[str, Any]) -> GeminiFilterResult:
+    raw_is_tech = payload.get("is_tech_hardware", False)
+    if isinstance(raw_is_tech, str):
+        is_tech = raw_is_tech.strip().lower() in {"true", "1", "yes", "sim"}
+    else:
+        is_tech = bool(raw_is_tech)
 
-    def __init__(self, settings: Settings) -> None:
+    raw_score = payload.get("hype_score", 1)
+    try:
+        score_int = int(round(float(raw_score)))
+    except (TypeError, ValueError):
+        score_int = 1
+    score_int = max(1, min(10, score_int))
+
+    category = _normalize_category(payload.get("category"))
+    reason = str(payload.get("reason") or "").strip()[:300]
+
+    return GeminiFilterResult(
+        is_tech_hardware=is_tech,
+        category=category,
+        hype_score=score_int,
+        reason=reason,
+    )
+
+
+class GeminiFilterService:
+    """Evaluates deal relevance and hype score using the Google Gemini API (google-genai)."""
+
+    def __init__(self, settings: Settings, client: genai.Client | None = None) -> None:
         self.settings = settings
-        self._semaphore = asyncio.Semaphore(settings.ollama_concurrency)
+        self._semaphore = asyncio.Semaphore(settings.gemini_concurrency)
+        self._client: genai.Client | None = client
+
+    def _has_configured_api_key(self) -> bool:
+        return self.settings.gemini_api_key.strip().lower() not in _PLACEHOLDER_API_KEYS
+
+    def _get_client(self) -> genai.Client:
+        if self._client is not None:
+            return self._client
+
+        api_key = self.settings.gemini_api_key.strip()
+        if not self._has_configured_api_key():
+            raise ValueError("GEMINI_API_KEY is not configured")
+
+        self._client = genai.Client(api_key=api_key)
+        return self._client
 
     def _build_user_prompt(self, offer: RawOffer) -> str:
         lines = [
@@ -103,64 +154,42 @@ class OllamaFilterService:
         lines.append("Responda apenas com o JSON exigido.")
         return "\n".join(lines)
 
-    async def evaluate_offer(
-        self,
-        offer: RawOffer,
-        client: httpx.AsyncClient,
-    ) -> OllamaFilterResult:
-        """Send offer details to Ollama /api/generate and validate strict JSON response."""
-        payload: dict[str, Any] = {
-            "model": self.settings.ollama_model,
-            "system": _SYSTEM_PROMPT,
-            "prompt": self._build_user_prompt(offer),
-            "format": "json",
-            "stream": False,
-            "options": {
-                "temperature": self.settings.ollama_temperature,
-                "num_predict": 220,
-            },
-        }
+    async def evaluate_offer(self, offer: RawOffer) -> GeminiFilterResult:
+        """Send offer details to Google Gemini API and validate strict JSON response."""
+        client = self._get_client()
+        config = types.GenerateContentConfig(
+            system_instruction=_SYSTEM_PROMPT,
+            temperature=self.settings.gemini_temperature,
+            response_mime_type="application/json",
+            response_schema=GeminiFilterResult,
+        )
 
         async with self._semaphore:
-            response = await client.post(
-                self.settings.ollama_generate_url,
-                json=payload,
-                timeout=self.settings.ollama_timeout_seconds,
+            response = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=self.settings.gemini_model,
+                    contents=self._build_user_prompt(offer),
+                    config=config,
+                ),
+                timeout=self.settings.gemini_timeout_seconds,
             )
-            response.raise_for_status()
 
-        body = response.json()
-        raw_model_output = str(body.get("response") or "").strip()
-        if not raw_model_output:
-            raise ValueError("Ollama returned an empty 'response' field")
-
-        parsed = _extract_json_object(raw_model_output)
-
-        raw_is_tech = parsed.get("is_tech_hardware", False)
-        if isinstance(raw_is_tech, str):
-            is_tech = raw_is_tech.strip().lower() in {"true", "1", "yes", "sim"}
+        parsed_obj = getattr(response, "parsed", None)
+        if isinstance(parsed_obj, GeminiFilterResult):
+            result = _coerce_result(parsed_obj.model_dump())
+        elif isinstance(parsed_obj, dict):
+            result = _coerce_result(parsed_obj)
         else:
-            is_tech = bool(raw_is_tech)
+            raw_model_output = str(getattr(response, "text", None) or "").strip()
+            if not raw_model_output:
+                raise ValueError("Gemini returned an empty response")
+            parsed_dict = _extract_json_object(raw_model_output)
+            result = _coerce_result(parsed_dict)
 
-        raw_score = parsed.get("hype_score", 1)
-        try:
-            score_int = int(round(float(raw_score)))
-        except (TypeError, ValueError):
-            score_int = 1
-        score_int = max(1, min(10, score_int))
-
-        category = _normalize_category(parsed.get("category"))
-        reason = str(parsed.get("reason") or "").strip()[:300]
-
-        result = OllamaFilterResult(
-            is_tech_hardware=is_tech,
-            category=category,
-            hype_score=score_int,
-            reason=reason,
-        )
         logger.info(
-            "Ollama evaluated offer",
+            "Gemini evaluated offer",
             extra={
+                "model": self.settings.gemini_model,
                 "title": offer.title[:100],
                 "price": offer.price,
                 "is_tech_hardware": result.is_tech_hardware,
@@ -171,46 +200,41 @@ class OllamaFilterService:
         )
         return result
 
-    def is_approved(self, result: OllamaFilterResult) -> bool:
+    def is_approved(self, result: GeminiFilterResult) -> bool:
         """Return True when the offer qualifies to be saved as 'pending'."""
         return result.is_tech_hardware and result.hype_score >= self.settings.min_hype_score
 
-    async def check_health(self, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
-        """Verify Ollama HTTP connectivity and whether the configured model is available."""
-        should_close = client is None
-        active_client = client or httpx.AsyncClient(timeout=5.0)
+    async def check_health(self) -> dict[str, Any]:
+        """Verify Gemini API key configuration and configured model availability."""
+        target = self.settings.gemini_model
+        if self._client is None and not self._has_configured_api_key():
+            return {
+                "ok": False,
+                "model": target,
+                "model_available": False,
+                "detail": "GEMINI_API_KEY is not configured",
+            }
+
         try:
-            response = await active_client.get(self.settings.ollama_tags_url, timeout=5.0)
-            response.raise_for_status()
-            data = response.json()
-            models = [str(m.get("name", "")) for m in data.get("models", []) if isinstance(m, dict)]
-            target = self.settings.ollama_model
-            model_available = any(
-                m == target or m.startswith(f"{target}-") or m.split(":")[0] == target
-                for m in models
-            )
-            detail = (
-                "Ollama reachable and model available"
-                if model_available
-                else f"Ollama reachable, but model '{target}' is not pulled yet"
+            client = self._get_client()
+            await asyncio.wait_for(
+                client.aio.models.get(model=target),
+                timeout=5.0,
             )
             return {
                 "ok": True,
                 "model": target,
-                "model_available": model_available,
-                "detail": detail,
+                "model_available": True,
+                "detail": "Gemini API reachable and model available",
             }
         except Exception as exc:
             logger.warning(
-                "Ollama health check failed",
-                extra={"url": self.settings.ollama_tags_url, "error": str(exc)},
+                "Gemini health check failed",
+                extra={"model": target, "error": str(exc)},
             )
             return {
                 "ok": False,
-                "model": self.settings.ollama_model,
+                "model": target,
                 "model_available": False,
-                "detail": f"Cannot reach Ollama: {exc}",
+                "detail": f"Cannot reach Gemini API: {exc}",
             }
-        finally:
-            if should_close:
-                await active_client.aclose()

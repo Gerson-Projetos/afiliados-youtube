@@ -3,14 +3,15 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    TMPDIR=/app/tmp
 
 WORKDIR /app
 
-# Create non-root user and persistent data directory for SQLite WAL files
+# Create non-root user and directories for SQLite WAL, temp files, and media
 RUN groupadd --gid 1000 appuser \
     && useradd --uid 1000 --gid 1000 --shell /bin/bash --create-home appuser \
-    && mkdir -p /app/data \
+    && mkdir -p /app/data /app/tmp /app/media \
     && chown -R appuser:appuser /app
 
 COPY requirements.txt ./

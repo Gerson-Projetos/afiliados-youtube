@@ -48,16 +48,23 @@ class Settings(BaseSettings):
     http_max_redirects: int = Field(default=5, ge=0)
     scrape_max_items_per_source: int = Field(default=30, ge=1, le=200)
 
-    # Ollama quality filter
-    ollama_base_url: str = "http://ollama:11434"
-    ollama_model: str = "qwen2.5:7b"
-    ollama_timeout_seconds: float = Field(default=120.0, ge=5.0)
-    ollama_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
-    ollama_concurrency: int = Field(
-        default=1,
+    # Storage paths (mapped to HD_STORAGE_PATH in Docker)
+    temp_dir: str = "./tmp"
+    media_dir: str = "./media"
+
+    # Google Gemini quality filter (google-genai)
+    gemini_api_key: str = Field(
+        default="",
+        description="Google Gemini API key used by google-genai SDK.",
+    )
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: float = Field(default=60.0, ge=5.0)
+    gemini_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
+    gemini_concurrency: int = Field(
+        default=2,
         ge=1,
-        le=4,
-        description="Max concurrent Ollama calls (keep 1 on CPU-only VPS).",
+        le=10,
+        description="Max concurrent Gemini API calls.",
     )
     min_hype_score: int = Field(default=6, ge=1, le=10)
 
@@ -67,14 +74,6 @@ class Settings(BaseSettings):
     mercadolivre_matt_word: str = ""
     shopee_affiliate_id: str = ""
     shopee_sub_id: str = ""
-
-    @property
-    def ollama_generate_url(self) -> str:
-        return f"{self.ollama_base_url.rstrip('/')}/api/generate"
-
-    @property
-    def ollama_tags_url(self) -> str:
-        return f"{self.ollama_base_url.rstrip('/')}/api/tags"
 
     @property
     def env_rss_feed_urls(self) -> list[str]:
