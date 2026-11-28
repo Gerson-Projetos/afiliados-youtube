@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
@@ -38,11 +39,15 @@ _REDIRECT_QUERY_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Shorteners & affiliate redirectors that immediately redirect (HTTP 3xx) to the store
+# Shorteners & affiliate redirectors that immediately redirect (HTTP 3xx / Refresh) to the store
 _DIRECT_REDIRECTOR_HOSTS: tuple[str, ...] = (
     "canalte.ch",
+    "tecno.click",
     "amzn.to",
     "meli.la",
+    "curt.link",
+    "adrena.click",
+    "lmdee.link",
     "awin1.com",
     "lomadee.com",
     "redir.lomadee.com",
@@ -54,6 +59,8 @@ _DIRECT_REDIRECTOR_HOSTS: tuple[str, ...] = (
     "is.gd",
     "rebrand.ly",
 )
+
+_REFRESH_URL_RE = re.compile(r"url\s*=\s*['\"]?([^'\";\s>]+)", re.IGNORECASE)
 
 # Intermediate deal-page hosts that render an HTML page containing the real "Ir para a loja" CTA
 _INTERMEDIATE_DEAL_HOSTS: tuple[str, ...] = (
@@ -378,6 +385,19 @@ def extract_candidate_cta_links_from_soup(
     return [href for _, _, href in scored_candidates[:max_candidates]]
 
 
+def _extract_redirect_target_from_headers(headers: httpx.Headers) -> str:
+    """Extract redirect destination from standard Location header or Refresh header (e.g. '1; URL=https://...')."""
+    location = (headers.get("location") or "").strip()
+    if location:
+        return location
+    refresh = (headers.get("refresh") or "").strip()
+    if refresh:
+        match = _REFRESH_URL_RE.search(refresh)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
 async def follow_redirects_to_final_url(
     url: str,
     client: httpx.AsyncClient,
@@ -387,7 +407,7 @@ async def follow_redirects_to_final_url(
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
     max_hops: int = 8,
 ) -> str | None:
-    """Follow HTTP 3xx redirects hop-by-hop and stop early once a final allowed store product URL is reached."""
+    """Follow HTTP 3xx or Refresh-header redirects hop-by-hop and stop early once a final allowed store product URL is reached."""
     req_headers = build_realistic_headers(extra_headers=headers)
     current = url
 
@@ -405,11 +425,11 @@ async def follow_redirects_to_final_url(
                 follow_redirects=False,
                 timeout=timeout,
             ) as response:
-                if response.status_code in _HTTP_REDIRECT_STATUSES:
-                    location = (response.headers.get("location") or "").strip()
-                    if not location:
+                redirect_target = _extract_redirect_target_from_headers(response.headers)
+                if response.status_code in _HTTP_REDIRECT_STATUSES or redirect_target:
+                    if not redirect_target:
                         return current
-                    next_url = urljoin(str(response.url), location)
+                    next_url = urljoin(str(response.url), redirect_target)
 
                     unwrapped_next = unwrap_redirect_param(next_url, allowed_domains)
                     if unwrapped_next and is_final_store_url(unwrapped_next, allowed_domains):

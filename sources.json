@@ -1,18 +1,53 @@
 {
   "sources": [
     {
+      "name": "canaltech_rss",
+      "type": "rss",
+      "url": "https://canaltech.com.br/rss/",
+      "enabled": true,
+      "max_items": 25
+    },
+    {
+      "name": "canaltech_hardware_rss",
+      "type": "rss",
+      "url": "https://canaltech.com.br/rss/hardware/",
+      "enabled": true,
+      "max_items": 20
+    },
+    {
+      "name": "canaltech_eletro_casa_rss",
+      "type": "rss",
+      "url": "https://canaltech.com.br/rss/eletro/",
+      "enabled": true,
+      "max_items": 20
+    },
+    {
+      "name": "canaltech_casa_conectada_rss",
+      "type": "rss",
+      "url": "https://canaltech.com.br/rss/casa-conectada/",
+      "enabled": true,
+      "max_items": 15
+    },
+    {
+      "name": "tecnoblog_rss",
+      "type": "rss",
+      "url": "https://tecnoblog.net/feed/",
+      "enabled": true,
+      "max_items": 25
+    },
+    {
+      "name": "mundoconectado_ofertas_rss",
+      "type": "rss",
+      "url": "https://www.mundoconectado.com.br/tag/ofertas/feed/",
+      "enabled": true,
+      "max_items": 15
+    },
+    {
       "name": "hardmob_promocoes_rss",
       "type": "rss",
       "url": "https://www.hardmob.com.br/external.php?type=RSS2&forumids=407",
       "enabled": false,
       "max_items": 25
-    },
-    {
-      "name": "canaltech_rss",
-      "type": "rss",
-      "url": "https://canaltech.com.br/rss/",
-      "enabled": true,
-      "max_items": 30
     },
     {
       "name": "adrenaline_ofertas_rss",

@@ -376,3 +376,51 @@ async def test_rss_collector_resolves_canaltech_two_hop_ofertas_and_canalte_ch_i
     assert offer.price == 1672.93
     assert offer.old_price == 2459.0
     assert offer.coupon is None  # "cupom direto" must NOT be extracted as a coupon code
+
+
+@pytest.mark.asyncio
+async def test_rss_collector_resolves_tecno_click_refresh_header_to_mercadolivre() -> None:
+    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <title>Tecnoblog</title>
+        <item>
+          <title>Air Fryer Oven 12L cai para R$ 499,90 na Black Friday</title>
+          <link>https://tecnoblog.net/achados/air-fryer-oven-12l-oferta/</link>
+          <description><![CDATA[
+            <p>De R$ 799,90 por R$ 499,90 em até 10x sem juros.</p>
+            <a href="https://tecno.click/af12">Comprar em oferta</a>
+          ]]></description>
+        </item>
+      </channel>
+    </rss>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://tecnoblog.net/feed/":
+            return httpx.Response(200, text=rss_xml, headers={"Content-Type": "application/rss+xml"})
+        if url == "https://tecno.click/af12":
+            return httpx.Response(
+                301,
+                headers={
+                    "refresh": "1; URL=https://www.mercadolivre.com.br/air-fryer-oven-12l/p/MLB66090322?matt_tool=88130552&matt_word=tecnoblog"
+                },
+            )
+        return httpx.Response(404)
+
+    source = SourceConfig(
+        name="tecnoblog_rss",
+        type="rss",
+        url="https://tecnoblog.net/feed/",
+    )
+    collector = RSSCollector(source)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        offers = await collector.collect(client)
+
+    assert len(offers) == 1
+    assert offers[0].store == "Mercado Livre"
+    assert offers[0].original_url == "https://www.mercadolivre.com.br/air-fryer-oven-12l/p/MLB66090322"
+    assert offers[0].price == 499.90
+    assert offers[0].old_price == 799.90

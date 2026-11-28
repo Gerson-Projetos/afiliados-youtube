@@ -95,6 +95,42 @@ async def test_gemini_filter_parses_strict_json_and_normalizes_category() -> Non
 
 
 @pytest.mark.asyncio
+async def test_gemini_filter_normalizes_home_smart_category_to_casa() -> None:
+    fake_response = SimpleNamespace(
+        parsed=None,
+        text=json.dumps(
+            {
+                "is_tech_hardware": True,
+                "category": "Casa Inteligente",
+                "hype_score": 8,
+                "reason": "Robô aspirador com ótimo custo-benefício para casa.",
+            }
+        ),
+    )
+    fake_client, _ = _build_fake_client(response=fake_response)
+    settings = Settings(
+        llm_provider="gemini",
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+    )
+    service = GeminiFilterService(settings, client=fake_client)
+    offer = RawOffer(
+        title="Robô Aspirador Xiaomi Robot Vacuum S10",
+        store="Amazon",
+        original_url="https://www.amazon.com.br/dp/B0B5X32199",
+        price=1299.00,
+        old_price=1899.00,
+    )
+
+    result = await service.evaluate_offer(offer)
+
+    assert result.is_tech_hardware is True
+    assert result.category == "Casa"
+    assert result.hype_score == 8
+    assert service.is_approved(result) is True
+
+
+@pytest.mark.asyncio
 async def test_gemini_filter_supports_parsed_response_and_rejects_low_hype() -> None:
     fake_response = SimpleNamespace(
         parsed=GeminiFilterResult(

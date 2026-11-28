@@ -40,28 +40,37 @@ _VALID_CATEGORIES: dict[str, OfferCategory] = {
     "periferico": "Perifericos",
     "monitor": "Monitor",
     "monitores": "Monitor",
+    "casa": "Casa",
+    "casa inteligente": "Casa",
+    "casa conectada": "Casa",
+    "eletrodomesticos": "Casa",
+    "eletroportateis": "Casa",
+    "eletro": "Casa",
+    "smart home": "Casa",
     "outro": "Outro",
 }
 
-_SYSTEM_PROMPT = """Você é um curador especialista no mercado brasileiro de hardware e tecnologia (PC Gamer, hardware, notebooks e periféricos).
+_SYSTEM_PROMPT = """Você é um curador especialista no mercado brasileiro de tecnologia (PC Gamer, hardware, notebooks, periféricos, gadgets) e itens interessantes para casa (casa inteligente/conectada, eletroportáteis úteis e eletrodomésticos modernos).
 Sua tarefa é avaliar uma oferta e responder ESTRITAMENTE com um único objeto JSON válido, sem texto adicional, sem markdown e sem explicações fora do JSON.
 
 Formato obrigatório do JSON:
 {
   "is_tech_hardware": true ou false,
-  "category": "GPU" | "SSD" | "Perifericos" | "Monitor" | "Outro",
+  "category": "GPU" | "SSD" | "Perifericos" | "Monitor" | "Casa" | "Outro",
   "hype_score": inteiro de 1 a 10,
   "reason": "motivo curto em portugues (max 140 caracteres)"
 }
 
 Regras de avaliação:
-1. is_tech_hardware = true APENAS para: placas de vídeo (GPU), SSDs/NVMe, memórias RAM, processadores, placas-mãe, fontes, gabinetes, coolers, monitores, notebooks, mouses, teclados, headsets, microfones, webcams, cadeiras gamer ou acessórios relevantes de PC/setup.
-2. is_tech_hardware = false para: eletrodomésticos, celulares/smartphones comuns, roupas, alimentos, móveis genéricos, livros, brinquedos, cabos genéricos baratos ou itens fora de hardware/tech PC.
-3. category deve ser EXATAMENTE uma das 5 opções: "GPU", "SSD", "Perifericos", "Monitor", "Outro" (use "Outro" para notebooks, RAM, CPU, placa-mãe, fonte, gabinete ou itens rejeitados).
+1. is_tech_hardware = true para dois tipos de ofertas:
+   a) TECH & HARDWARE: placas de vídeo (GPU), SSDs/NVMe, memórias RAM, processadores, placas-mãe, fontes, gabinetes, coolers, monitores, notebooks, mouses, teclados, headsets, fones bluetooth/TWS, caixas de som, microfones, webcams, smartwatches, tablets, consoles, Smart TVs, roteadores/Starlink, cadeiras gamer ou acessórios relevantes de PC/setup.
+   b) ITENS INTERESSANTES PARA CASA: robôs aspiradores, aspiradores verticais/inteligentes, air fryers, cafeteiras expresso/cápsula, dispositivos Alexa/Echo, lâmpadas/tomadas/fechaduras inteligentes, câmeras de segurança Wi-Fi, ar-condicionado inverter, lava-louças, cervejeiras, adegas, projetores, ferramentas elétricas úteis e eletroportáteis modernos de marcas reconhecidas com bom desconto.
+2. is_tech_hardware = false para: roupas, calçados, cosméticos, alimentos/mercado, livros comuns, brinquedos infantis, móveis básicos sem diferencial, utensílios domésticos triviais/descartáveis (ex: pano de prato, pote plástico barato) ou cabos genéricos sem marca.
+3. category deve ser EXATAMENTE uma das 6 opções: "GPU", "SSD", "Perifericos", "Monitor", "Casa", "Outro" (use "Casa" para itens de casa/eletro/smart home; use "Outro" para notebooks, RAM, CPU, placa-mãe, fonte, gabinete, Smart TVs, gadgets gerais ou itens rejeitados).
 4. hype_score (1 a 10): avalie o custo-benefício real no Brasil considerando o preço em Reais (R$) e a relevância do produto.
-   - 8 a 10: preço excelente / histórico baixo ou oferta imperdível de hardware desejado.
-   - 6 a 7: boa promoção real, vale postar em canal de ofertas de tech.
-   - 1 a 5: preço normal/caro, produto genérico sem apelo, ou não é hardware/tech.
+   - 8 a 10: preço excelente / histórico baixo ou oferta imperdível de tech ou item muito desejado para casa.
+   - 6 a 7: boa promoção real de tech ou item interessante para casa, vale postar no canal de ofertas.
+   - 1 a 5: preço normal/caro, produto genérico sem apelo, ou fora do escopo de tech e casa.
 """
 
 

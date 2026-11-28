@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-OfferCategory = Literal["GPU", "SSD", "Perifericos", "Monitor", "Outro"]
+OfferCategory = Literal["GPU", "SSD", "Perifericos", "Monitor", "Casa", "Outro"]
 
 
 class OfferResponse(BaseModel):
