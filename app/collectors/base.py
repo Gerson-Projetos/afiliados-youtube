@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel, Field
 
-from app.services.affiliate import DEFAULT_ALLOWED_STORE_DOMAINS
+from app.config import DEFAULT_ALLOWED_STORE_DOMAINS
 
 
 REALISTIC_USER_AGENTS: tuple[str, ...] = (

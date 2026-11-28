@@ -9,8 +9,8 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.collectors.base import build_realistic_headers
+from app.config import DEFAULT_ALLOWED_STORE_DOMAINS
 from app.services.affiliate import (
-    DEFAULT_ALLOWED_STORE_DOMAINS,
     clean_url,
     is_allowed_store_url,
     is_final_store_url,

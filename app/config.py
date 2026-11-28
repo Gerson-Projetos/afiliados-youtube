@@ -7,6 +7,14 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_ALLOWED_STORE_DOMAINS: tuple[str, ...] = (
+    "amazon.com.br",
+    "amzn.to",
+    "mercadolivre.com.br",
+    "mercadolivre.com",
+    "meli.la",
+)
+
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and .env file."""

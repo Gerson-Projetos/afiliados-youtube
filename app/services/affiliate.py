@@ -7,17 +7,9 @@ import unicodedata
 from collections.abc import Iterable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from app.config import Settings
+from app.config import DEFAULT_ALLOWED_STORE_DOMAINS, Settings
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_ALLOWED_STORE_DOMAINS: tuple[str, ...] = (
-    "amazon.com.br",
-    "amzn.to",
-    "mercadolivre.com.br",
-    "mercadolivre.com",
-    "meli.la",
-)
 
 # Shortener domains that are allowed as candidate links in feeds/articles
 # but MUST be resolved via HTTP redirects to a real final store URL before monetization.

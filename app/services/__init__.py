@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from app.services.affiliate import (
     AffiliateConverter,
     DisallowedStoreURLError,
@@ -6,7 +10,9 @@ from app.services.affiliate import (
     is_allowed_store_url,
     is_final_store_url,
 )
-from app.services.gemini_filter import GeminiFilterService
+
+if TYPE_CHECKING:
+    from app.services.gemini_filter import GeminiFilterService
 
 __all__ = [
     "AffiliateConverter",
@@ -17,3 +23,12 @@ __all__ = [
     "is_allowed_store_url",
     "is_final_store_url",
 ]
+
+
+def __getattr__(name: str):
+    if name == "GeminiFilterService":
+        from app.services.gemini_filter import GeminiFilterService
+
+        return GeminiFilterService
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
+
