@@ -176,6 +176,9 @@ class RawOffer:
     image_url: str | None = None
     source_name: str = ""
     raw_category: str | None = None
+    description: str = ""
+    payment_method: str = "no pix"
+    installments: str | None = None
 
 
 def build_realistic_headers(
@@ -370,6 +373,33 @@ _COUPON_STOPWORDS: frozenset[str] = frozenset(
         "TEM",
     }
 )
+
+
+_INSTALLMENT_SUMMARY_RE = re.compile(
+    r"((?:at[eé]\s+)?\d{1,2}\s*x(?:\s+de\s+R\$\s*(?:\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?))?(?:\s+sem\s+juros)?)",
+    re.IGNORECASE,
+)
+
+
+def extract_payment_and_installments_from_text(text: str) -> tuple[str, str | None]:
+    """Detect whether deal price is Pix/à vista and extract installment terms if mentioned."""
+    if not text:
+        return "no pix", None
+    lower = text.lower()
+    if "no pix" in lower or "via pix" in lower:
+        payment = "no pix"
+    elif "à vista" in lower or "a vista" in lower:
+        payment = "à vista"
+    else:
+        payment = "no pix"
+
+    installments: str | None = None
+    for m in _INSTALLMENT_SUMMARY_RE.finditer(text):
+        candidate = re.sub(r"\s+", " ", m.group(1)).strip()
+        if "sem juros" in candidate.lower() or "R$" in candidate or "r$" in candidate:
+            installments = candidate
+            break
+    return payment, installments
 
 
 def extract_coupon_from_text(text: str) -> str | None:

@@ -27,6 +27,7 @@ class OfferResponse(BaseModel):
     category: str
     hype_score: int
     filter_reason: str | None = None
+    copy_text: str | None = None
     status: str
     created_at: datetime
     posted_at: datetime | None = None
@@ -72,6 +73,13 @@ class GeminiFilterResult(BaseModel):
     category: OfferCategory = "Outro"
     hype_score: int = Field(ge=1, le=10)
     reason: str = Field(default="", max_length=300)
+    catchphrase: str = Field(default="", max_length=120)
+    clean_title: str = Field(default="", max_length=200)
+    verified_price: float | None = Field(default=None)
+    verified_old_price: float | None = Field(default=None)
+    verified_coupon: str | None = Field(default=None, max_length=100)
+    payment_method: str = Field(default="no pix", max_length=40)
+    installment_info: str | None = Field(default=None, max_length=120)
 
 
 LLMFilterResult = GeminiFilterResult

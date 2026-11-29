@@ -21,7 +21,7 @@ from app.services.affiliate import (
     generate_external_hash,
     is_shortener_url,
 )
-from app.services.gemini_filter import GeminiFilterService
+from app.services.gemini_filter import GeminiFilterService, build_garimpo_copy_text
 
 logger = logging.getLogger(__name__)
 
@@ -351,27 +351,64 @@ class DealPipeline:
             )
             return None
 
+        # Apply LLM-audited price/coupon/title corrections when provided
+        final_price = (
+            evaluation.verified_price
+            if evaluation.verified_price and evaluation.verified_price > 0
+            else raw_offer.price
+        )
+        final_old_price = (
+            evaluation.verified_old_price
+            if evaluation.verified_old_price and evaluation.verified_old_price > final_price
+            else raw_offer.old_price
+        )
+        if final_old_price is not None and final_old_price <= final_price:
+            final_old_price = None
+        # Guard against unrealistic disparity (e.g. old_price > 4x current price)
+        if final_old_price is not None and final_old_price > (final_price * 4.0):
+            final_old_price = None
+
+        final_coupon = evaluation.verified_coupon or raw_offer.coupon
+        final_title = (
+            evaluation.clean_title.strip()
+            if evaluation.clean_title and len(evaluation.clean_title.strip()) >= 4
+            else raw_offer.title
+        )
+
         approved = self.gemini_filter.is_approved(evaluation)
         new_status = OfferStatus.PENDING.value if approved else OfferStatus.REJECTED.value
 
         try:
             if existing is not None:
                 # Preserve previous recorded price as old_price if the new feed omitted old_price
-                effective_old_price = raw_offer.old_price
-                if effective_old_price is None and existing.price > raw_offer.price:
+                effective_old_price = final_old_price
+                if effective_old_price is None and existing.price > final_price:
                     effective_old_price = existing.price
 
-                existing.title = raw_offer.title
+                copy_text = build_garimpo_copy_text(
+                    title=final_title,
+                    store=raw_offer.store,
+                    price=final_price,
+                    old_price=effective_old_price,
+                    coupon=final_coupon,
+                    affiliate_url=affiliate_url,
+                    evaluation=evaluation,
+                    payment_method=getattr(raw_offer, "payment_method", "no pix"),
+                    installments=getattr(raw_offer, "installments", None),
+                )
+
+                existing.title = final_title
                 existing.store = raw_offer.store
                 existing.original_url = raw_offer.original_url
                 existing.affiliate_url = affiliate_url
-                existing.price = raw_offer.price
+                existing.price = final_price
                 existing.old_price = effective_old_price
-                existing.coupon = raw_offer.coupon
+                existing.coupon = final_coupon
                 existing.image_url = raw_offer.image_url or existing.image_url
                 existing.category = evaluation.category
                 existing.hype_score = evaluation.hype_score
                 existing.filter_reason = evaluation.reason
+                existing.copy_text = copy_text
                 existing.status = new_status
                 existing.created_at = now
                 existing.posted_at = None
@@ -381,19 +418,32 @@ class DealPipeline:
                 stats.updated_offers += 1
                 result_offer = existing
             else:
+                copy_text = build_garimpo_copy_text(
+                    title=final_title,
+                    store=raw_offer.store,
+                    price=final_price,
+                    old_price=final_old_price,
+                    coupon=final_coupon,
+                    affiliate_url=affiliate_url,
+                    evaluation=evaluation,
+                    payment_method=getattr(raw_offer, "payment_method", "no pix"),
+                    installments=getattr(raw_offer, "installments", None),
+                )
+
                 offer = Offer(
                     external_hash=ext_hash,
-                    title=raw_offer.title,
+                    title=final_title,
                     store=raw_offer.store,
                     original_url=raw_offer.original_url,
                     affiliate_url=affiliate_url,
-                    price=raw_offer.price,
-                    old_price=raw_offer.old_price,
-                    coupon=raw_offer.coupon,
+                    price=final_price,
+                    old_price=final_old_price,
+                    coupon=final_coupon,
                     image_url=raw_offer.image_url,
                     category=evaluation.category,
                     hype_score=evaluation.hype_score,
                     filter_reason=evaluation.reason,
+                    copy_text=copy_text,
                     status=new_status,
                     created_at=now,
                     posted_at=None,

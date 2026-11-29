@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
 
-from app.collectors.base import build_realistic_headers
+from app.collectors.base import build_realistic_headers, parse_price_value
 from app.config import DEFAULT_ALLOWED_STORE_DOMAINS
 from app.services.affiliate import (
     clean_url,
@@ -61,6 +63,109 @@ _DIRECT_REDIRECTOR_HOSTS: tuple[str, ...] = (
 )
 
 _REFRESH_URL_RE = re.compile(r"url\s*=\s*['\"]?([^'\";\s>]+)", re.IGNORECASE)
+_NEXT_CARD_PRICE_RE = re.compile(
+    r'\\"price\\":\s*\\"(R\$\s*[\d.,]+)\\",\s*\\"eyebrow\\":\s*\\"([^\\"]*)\\"',
+    re.IGNORECASE,
+)
+
+
+@dataclass(slots=True)
+class StructuredDealMetadata:
+    """Verified deal price, old price, coupon, or product name extracted from structured widgets/JSON-LD."""
+
+    price: float | None = None
+    old_price: float | None = None
+    coupon: str | None = None
+    product_title: str | None = None
+    image_url: str | None = None
+    expired: bool = False
+
+
+def extract_structured_deal_metadata(soup: BeautifulSoup | None, raw_html: str = "") -> StructuredDealMetadata:
+    """Extract authoritative deal price, old_price, and coupon from Tecnoblog widgets or Canaltech Ofertas JSON-LD."""
+    meta = StructuredDealMetadata()
+    if soup is None and not raw_html:
+        return meta
+
+    # 1. Tecnoblog Achados structured widget (<div class="widget-produto">)
+    if soup is not None:
+        widget = soup.find("div", class_="widget-produto")
+        if isinstance(widget, Tag):
+            widget_text = widget.get_text(" ", strip=True).lower()
+            if "oferta encerrada" in widget_text or "esse preço acabou" in widget_text:
+                meta.expired = True
+                return meta
+
+            price_anchor = widget.find("a", class_="price")
+            if isinstance(price_anchor, Tag):
+                parsed_p = parse_price_value(price_anchor.get_text(" ", strip=True))
+                if parsed_p and parsed_p > 0:
+                    meta.price = parsed_p
+
+            strike_tag = widget.find("s")
+            if isinstance(strike_tag, Tag):
+                parsed_old = parse_price_value(strike_tag.get_text(" ", strip=True))
+                if parsed_old and parsed_old > 0:
+                    meta.old_price = parsed_old
+
+            cupom_span = widget.find("span", class_="cupom_container")
+            if isinstance(cupom_span, Tag):
+                code = cupom_span.get_text(" ", strip=True).strip().upper()
+                if code and len(code) >= 3:
+                    meta.coupon = code
+
+            info_div = widget.find("div", class_="widget-info")
+            if isinstance(info_div, Tag):
+                title_anchor = info_div.find("a", class_="title")
+                if isinstance(title_anchor, Tag):
+                    t_text = title_anchor.get_text(" ", strip=True).strip()
+                    if t_text:
+                        meta.product_title = t_text
+
+        # 2. Schema.org Product JSON-LD (e.g. ofertas.canaltech.com.br)
+        for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            raw_script = (script.string or script.get_text() or "").strip()
+            if not raw_script or '"Product"' not in raw_script:
+                continue
+            try:
+                data = json.loads(raw_script)
+            except Exception:
+                continue
+            if not isinstance(data, dict) or data.get("@type") != "Product":
+                continue
+
+            name = str(data.get("name") or "").strip()
+            if name:
+                clean_name = re.sub(r"^(?:PARCELADO|À VISTA|A VISTA|CUPOM|PIX)\s*\|\s*", "", name, flags=re.I)
+                clean_name = re.sub(r"\s*\|\s*(?:À VISTA|A VISTA|PARCELADO|PIX).*$", "", clean_name, flags=re.I)
+                if clean_name:
+                    meta.product_title = clean_name.strip()
+
+            img = data.get("image")
+            if isinstance(img, str) and img.startswith(("http://", "https://")):
+                meta.image_url = img
+
+            offers_node = data.get("offers")
+            if isinstance(offers_node, dict):
+                low_p = parse_price_value(offers_node.get("lowPrice") or offers_node.get("price"))
+                if low_p and low_p > 0 and meta.price is None:
+                    meta.price = low_p
+
+    # 3. Check Next.js hydrated card price on ofertas.canaltech.com.br if JSON-LD had empty offers
+    if meta.price is None and raw_html:
+        m = _NEXT_CARD_PRICE_RE.search(raw_html)
+        if m:
+            raw_p, eyebrow = m.group(1), m.group(2).strip().lower()
+            parsed_p = parse_price_value(raw_p)
+            if parsed_p and parsed_p > 0:
+                inst_match = re.match(r"^(\d{1,2})\s*x\b", eyebrow)
+                if inst_match:
+                    # e.g. eyebrow="7x de", price="R$ 53,90" -> total price = 7 * 53.90 = 377.30
+                    meta.price = round(parsed_p * int(inst_match.group(1)), 2)
+                else:
+                    meta.price = parsed_p
+
+    return meta
 
 # Intermediate deal-page hosts that render an HTML page containing the real "Ir para a loja" CTA
 _INTERMEDIATE_DEAL_HOSTS: tuple[str, ...] = (
@@ -532,6 +637,7 @@ async def _fetch_and_extract_from_html_page(
     depth: int = 0,
     max_depth: int = 2,
     visited: set[str] | None = None,
+    deal_metadata: StructuredDealMetadata | None = None,
 ) -> str | None:
     """Fetch an aggregator article or intermediate deal page and resolve the underlying store product URL."""
     if depth >= max_depth:
@@ -580,6 +686,22 @@ async def _fetch_and_extract_from_html_page(
 
     article_soup = BeautifulSoup(article_resp.text, "html.parser")
 
+    if deal_metadata is not None:
+        page_meta = extract_structured_deal_metadata(article_soup, article_resp.text)
+        if page_meta.expired:
+            deal_metadata.expired = True
+            return None
+        if page_meta.price and page_meta.price > 0:
+            deal_metadata.price = page_meta.price
+        if page_meta.old_price and page_meta.old_price > 0:
+            deal_metadata.old_price = page_meta.old_price
+        if page_meta.coupon and not deal_metadata.coupon:
+            deal_metadata.coupon = page_meta.coupon
+        if page_meta.product_title and not deal_metadata.product_title:
+            deal_metadata.product_title = page_meta.product_title
+        if page_meta.image_url and not deal_metadata.image_url:
+            deal_metadata.image_url = page_meta.image_url
+
     # 1. Direct/embedded allowed product link inside the page body (excludes /prime, /afiliados, etc.)
     article_candidate = extract_first_allowed_url_from_soup(
         article_soup, allowed_domains, page_url=final_page_url
@@ -611,6 +733,7 @@ async def _fetch_and_extract_from_html_page(
                 depth=depth + 1,
                 max_depth=max_depth,
                 visited=seen_pages,
+                deal_metadata=deal_metadata,
             )
             if nested_resolved:
                 return nested_resolved
@@ -637,6 +760,7 @@ async def extract_and_resolve_store_url(
     rss_soup: BeautifulSoup | None = None,
     headers: dict[str, str] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    deal_metadata: StructuredDealMetadata | None = None,
 ) -> str | None:
     """Resolve a real Amazon BR or Mercado Livre product URL from an RSS snippet, direct link, or article page.
 
@@ -649,6 +773,22 @@ async def extract_and_resolve_store_url(
     5. Follow HTTP redirects to obtain the clean final product URL, discarding institutional/non-product pages.
     6. Return None if no valid final Amazon BR or Mercado Livre product URL is found.
     """
+    if deal_metadata is not None and rss_soup is not None:
+        rss_meta = extract_structured_deal_metadata(rss_soup)
+        if rss_meta.expired:
+            deal_metadata.expired = True
+            return None
+        if rss_meta.price and rss_meta.price > 0:
+            deal_metadata.price = rss_meta.price
+        if rss_meta.old_price and rss_meta.old_price > 0:
+            deal_metadata.old_price = rss_meta.old_price
+        if rss_meta.coupon:
+            deal_metadata.coupon = rss_meta.coupon
+        if rss_meta.product_title:
+            deal_metadata.product_title = rss_meta.product_title
+        if rss_meta.image_url:
+            deal_metadata.image_url = rss_meta.image_url
+
     # 1. Check RSS HTML snippet for a direct whitelisted product link
     rss_candidate = extract_first_allowed_url_from_soup(
         rss_soup, allowed_domains, page_url=entry_url
@@ -693,7 +833,10 @@ async def extract_and_resolve_store_url(
                 depth=0,
                 max_depth=2,
                 visited=visited,
+                deal_metadata=deal_metadata,
             )
+            if deal_metadata is not None and deal_metadata.expired:
+                return None
         else:
             resolved = await finalize_allowed_store_url(
                 cta_url,
@@ -715,4 +858,5 @@ async def extract_and_resolve_store_url(
         depth=0,
         max_depth=2,
         visited=visited,
+        deal_metadata=deal_metadata,
     )

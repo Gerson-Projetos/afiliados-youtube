@@ -130,6 +130,44 @@ async def test_gemini_filter_normalizes_home_smart_category_to_casa() -> None:
     assert service.is_approved(result) is True
 
 
+def test_build_garimpo_copy_text_matches_pobre_template() -> None:
+    from app.services.gemini_filter import build_garimpo_copy_text
+
+    ev = GeminiFilterResult(
+        is_tech_hardware=True,
+        category="Outro",
+        hype_score=9,
+        reason="Smart TV 4K abaixo de 2 mil",
+        catchphrase="4K DE 50 POR MENOS DE DOIS MIL",
+        clean_title='Smart TV Philips 50" 4K 50PUG7300/78',
+        verified_price=1781.0,
+        verified_old_price=2499.0,
+        verified_coupon="ZOQMELI",
+        payment_method="no pix",
+        installment_info=None,
+    )
+    copy_str = build_garimpo_copy_text(
+        title="Oferta Smart TV Philips",
+        store="Mercado Livre",
+        price=1781.0,
+        old_price=2499.0,
+        coupon="ZOQMELI",
+        affiliate_url="https://meli.la/1jcCQqq",
+        evaluation=ev,
+    )
+    expected = (
+        "4K DE 50 POR MENOS DE DOIS MIL\n"
+        "\n"
+        'Smart TV Philips 50" 4K 50PUG7300/78\n'
+        "  * loja oficial no Meli\n"
+        "  * use o cupom ZOQMELI\n"
+        "\n"
+        "de 2.499 por 1.781 no pix\n"
+        "https://meli.la/1jcCQqq"
+    )
+    assert copy_str == expected
+
+
 @pytest.mark.asyncio
 async def test_gemini_filter_supports_parsed_response_and_rejects_low_hype() -> None:
     fake_response = SimpleNamespace(

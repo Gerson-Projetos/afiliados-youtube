@@ -84,6 +84,13 @@ def init_db(target_engine: Engine | None = None) -> None:
 
     if str(active_engine.url).startswith("sqlite"):
         with active_engine.connect() as conn:
+            cols = [
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(offers);")).fetchall()
+            ]
+            if cols and "copy_text" not in cols:
+                conn.execute(text("ALTER TABLE offers ADD COLUMN copy_text TEXT;"))
+                conn.commit()
             mode = conn.execute(text("PRAGMA journal_mode;")).scalar()
             logger.info(
                 "SQLite database initialized",

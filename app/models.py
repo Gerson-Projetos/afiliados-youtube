@@ -43,6 +43,7 @@ class Offer(Base):
     category: Mapped[str] = mapped_column(String(60), nullable=False, default="Outro")
     hype_score: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     filter_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    copy_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

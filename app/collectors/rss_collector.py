@@ -13,13 +13,18 @@ from app.collectors.base import (
     RawOffer,
     build_realistic_headers,
     extract_coupon_from_text,
+    extract_payment_and_installments_from_text,
     extract_prices_from_text,
     infer_store_from_title,
     infer_store_from_url,
     is_listicle_or_guide_title,
     parse_price_value,
 )
-from app.collectors.url_resolver import extract_and_resolve_store_url
+from app.collectors.url_resolver import (
+    StructuredDealMetadata,
+    extract_and_resolve_store_url,
+    extract_structured_deal_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,9 +126,18 @@ class RSSCollector(BaseCollector):
         clean_description = soup.get_text(" ", strip=True) if soup else ""
         full_text = f"{raw_title} {clean_description}".strip()
 
+        # Check structured deal metadata in RSS HTML first (e.g. Tecnoblog widget-produto)
+        deal_meta = extract_structured_deal_metadata(soup) if soup is not None else StructuredDealMetadata()
+        if deal_meta.expired:
+            logger.info(
+                "Skipping RSS entry marked as expired deal ('Oferta encerrada')",
+                extra={"source": self.name, "title": raw_title[:120]},
+            )
+            return None
+
         # Price resolution first: skip non-deal news entries before fetching article pages
-        price = parse_price_value(entry.get("price") or entry.get("g_price"))
-        old_price = parse_price_value(entry.get("old_price") or entry.get("regular_price"))
+        price = parse_price_value(entry.get("price") or entry.get("g_price")) or deal_meta.price
+        old_price = parse_price_value(entry.get("old_price") or entry.get("regular_price")) or deal_meta.old_price
         if price is None:
             extracted_price, extracted_old = extract_prices_from_text(full_text, title=raw_title)
             price = extracted_price
@@ -150,8 +164,9 @@ class RSSCollector(BaseCollector):
             rss_soup=soup,
             headers=self.source.headers,
             timeout=timeout,
+            deal_metadata=deal_meta,
         )
-        if not resolved_store_url:
+        if deal_meta.expired or not resolved_store_url:
             logger.info(
                 "Discarding RSS entry without valid Amazon BR or Mercado Livre link",
                 extra={
@@ -162,8 +177,19 @@ class RSSCollector(BaseCollector):
             )
             return None
 
-        coupon = extract_coupon_from_text(full_text)
-        image_url = self._extract_image_url(entry, soup)
+        # Override with verified structured deal price from intermediate offer page / widget if available
+        if deal_meta.price and deal_meta.price > 0:
+            if old_price is None and price > deal_meta.price:
+                old_price = price
+            price = deal_meta.price
+        if deal_meta.old_price and deal_meta.old_price > price:
+            old_price = deal_meta.old_price
+        if old_price is not None and old_price <= price:
+            old_price = None
+
+        coupon = deal_meta.coupon or extract_coupon_from_text(full_text)
+        image_url = self._extract_image_url(entry, soup) or deal_meta.image_url
+        payment_method, installments = extract_payment_and_installments_from_text(full_text)
         # Prefer the authoritative store inferred from the final resolved store URL
         store = (
             infer_store_from_url(resolved_store_url, fallback="")
@@ -187,6 +213,9 @@ class RSSCollector(BaseCollector):
             image_url=image_url,
             source_name=self.name,
             raw_category=raw_category,
+            description=clean_description[:1200],
+            payment_method=payment_method,
+            installments=installments,
         )
 
     @staticmethod
