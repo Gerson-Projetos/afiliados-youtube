@@ -43,6 +43,11 @@ class MarkPostedResponse(BaseModel):
     offer: OfferResponse
 
 
+class ClearOffersResponse(BaseModel):
+    message: str
+    deleted_count: int
+
+
 class ScrapeRunResponse(BaseModel):
     status: Literal["accepted", "already_running"]
     run_id: str

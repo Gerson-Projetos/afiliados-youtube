@@ -7,7 +7,7 @@ from typing import AsyncGenerator
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, select
 from sqlalchemy.orm import Session
 
 from app.collectors.base import RawOffer, infer_store_from_title, infer_store_from_url
@@ -17,6 +17,7 @@ from app.database import SessionLocal, check_database_health, get_db, init_db
 from app.logging_config import configure_logging
 from app.models import Offer, OfferStatus, utc_now
 from app.schemas import (
+    ClearOffersResponse,
     ComponentHealth,
     HealthResponse,
     IngestOffersRequest,
@@ -250,6 +251,25 @@ def create_app(
         return MarkPostedResponse(
             message=msg,
             offer=OfferResponse.model_validate(offer),
+        )
+
+    @application.post(
+        "/offers/clear",
+        response_model=ClearOffersResponse,
+        dependencies=[Depends(verify_api_key)],
+        tags=["Offers"],
+        summary="Limpa todas as ofertas do banco de dados para recomeçar o garimpo do zero",
+    )
+    def clear_all_offers(
+        db: Session = Depends(get_db),
+    ) -> ClearOffersResponse:
+        result = db.execute(delete(Offer))
+        db.commit()
+        deleted = int(result.rowcount or 0)
+        logger.info("Cleared all offers from database", extra={"deleted_count": deleted})
+        return ClearOffersResponse(
+            message=f"Banco de dados limpo com sucesso: {deleted} oferta(s) removida(s).",
+            deleted_count=deleted,
         )
 
     @application.post(
