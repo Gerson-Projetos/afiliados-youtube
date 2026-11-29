@@ -65,7 +65,10 @@ Regras de avaliação:
 1. is_tech_hardware = true para dois tipos de ofertas:
    a) TECH & HARDWARE: placas de vídeo (GPU), SSDs/NVMe, memórias RAM, processadores, placas-mãe, fontes, gabinetes, coolers, monitores, notebooks, mouses, teclados, headsets, fones bluetooth/TWS, caixas de som, microfones, webcams, smartwatches, tablets, consoles, Smart TVs, roteadores/Starlink, cadeiras gamer ou acessórios relevantes de PC/setup.
    b) ITENS INTERESSANTES PARA CASA: robôs aspiradores, aspiradores verticais/inteligentes, air fryers, cafeteiras expresso/cápsula, dispositivos Alexa/Echo, lâmpadas/tomadas/fechaduras inteligentes, câmeras de segurança Wi-Fi, ar-condicionado inverter, lava-louças, cervejeiras, adegas, projetores, ferramentas elétricas úteis e eletroportáteis modernos de marcas reconhecidas com bom desconto.
-2. is_tech_hardware = false para: roupas, calçados, cosméticos, alimentos/mercado, livros comuns, brinquedos infantis, móveis básicos sem diferencial, utensílios domésticos triviais/descartáveis (ex: pano de prato, pote plástico barato) ou cabos genéricos sem marca.
+2. is_tech_hardware = false para:
+   - Listas de compras, guias ("3 melhores...", "5 melhores...", "Seleção especial...", "Veja melhores ofertas", listas de cupons) ou reviews que não sejam a oferta direta de um único produto específico.
+   - Ofertas cujo preço atual pareça claramente irreal/incondizente com o produto anunciado (ex: confundido com valor de parcela, valor do desconto/economia, ou produto de R$ 3.000 anunciado por R$ 26).
+   - Roupas, calçados, cosméticos, alimentos/mercado, livros comuns, brinquedos infantis, móveis básicos sem diferencial, utensílios domésticos triviais/descartáveis ou cabos genéricos sem marca.
 3. category deve ser EXATAMENTE uma das 6 opções: "GPU", "SSD", "Perifericos", "Monitor", "Casa", "Outro" (use "Casa" para itens de casa/eletro/smart home; use "Outro" para notebooks, RAM, CPU, placa-mãe, fonte, gabinete, Smart TVs, gadgets gerais ou itens rejeitados).
 4. hype_score (1 a 10): avalie o custo-benefício real no Brasil considerando o preço em Reais (R$) e a relevância do produto.
    - 8 a 10: preço excelente / histórico baixo ou oferta imperdível de tech ou item muito desejado para casa.

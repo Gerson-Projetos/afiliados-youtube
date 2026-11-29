@@ -70,6 +70,8 @@ def test_mercadolivre_clean_and_optional_params() -> None:
         "https://www.magazineluiza.com.br/ssd/p/999/",
         "https://amzn.to/3unresolved",
         "https://meli.la/2unresolved",
+        "https://www.amazon.com.br/megaofertaprime?language=pt_BR",
+        "https://www.mercadolivre.com.br/ofertas",
     ],
 )
 def test_affiliate_converter_blocks_blogs_disallowed_stores_and_unresolved_shortlinks(

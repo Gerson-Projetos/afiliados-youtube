@@ -132,7 +132,11 @@ STRIPPED_QUERY_PARAMS: frozenset[str] = frozenset(
 )
 
 _AMAZON_ASIN_RE = re.compile(
-    r"/(?:dp|gp/product|gp/aw/d|exec/obidos/ASIN)/([A-Z0-9]{10})(?:[/?]|$)",
+    r"/(?:dp|gp/product|gp/aw/d|exec/obidos/ASIN)/([A-Z0-9]{10})(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+_ML_PRODUCT_ID_RE = re.compile(
+    r"(?:/p/MLBU?\d+|/up/MLBU?\d+|\bMLB-?\d{6,})",
     re.IGNORECASE,
 )
 _AMAZON_REF_PATH_RE = re.compile(r"/ref=[^/?#]*", re.IGNORECASE)
@@ -206,8 +210,19 @@ def is_final_store_url(
     url: str,
     allowed_domains: Iterable[str] = DEFAULT_ALLOWED_STORE_DOMAINS,
 ) -> bool:
-    """Return True only for resolved, non-shortener store URLs in the allowed whitelist."""
-    return is_allowed_store_url(url, allowed_domains) and not is_shortener_url(url)
+    """Return True only for resolved, non-shortener store product URLs in the allowed whitelist."""
+    if not is_allowed_store_url(url, allowed_domains) or is_shortener_url(url):
+        return False
+    parts = urlsplit(url.strip())
+    hostname = (parts.hostname or "").lower()
+    path = parts.path or ""
+    if _matches_domain(hostname, "amazon.com.br"):
+        return bool(_AMAZON_ASIN_RE.search(path))
+    if _matches_domain(hostname, "mercadolivre.com.br") or _matches_domain(
+        hostname, "mercadolivre.com"
+    ):
+        return bool(_ML_PRODUCT_ID_RE.search(path))
+    return True
 
 
 def clean_url(url: str) -> str:

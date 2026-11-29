@@ -93,12 +93,16 @@ _IGNORED_AGGREGATOR_PATHS: tuple[str, ...] = (
 _NON_PRODUCT_AMAZON_PREFIXES: tuple[str, ...] = (
     "/prime",
     "/associadosprime",
+    "/megaofertaprime",
+    "/primeday",
+    "/blackfriday",
     "/gp/prime",
     "/gp/help",
     "/gp/css",
     "/gp/video",
     "/gp/goldbox",
     "/gp/bestsellers",
+    "/gp/browse",
     "/ap/",
     "/hz/",
     "/music",
@@ -108,6 +112,16 @@ _NON_PRODUCT_AMAZON_PREFIXES: tuple[str, ...] = (
     "/b",
     "/deals",
     "/ofertas",
+)
+
+_AMAZON_PRODUCT_ID_RE = re.compile(
+    r"/(?:dp|gp/product|gp/aw/d|exec/obidos/ASIN)/([A-Z0-9]{10})(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+
+_ML_PRODUCT_ID_RE = re.compile(
+    r"(?:/p/MLBU?\d+|/up/MLBU?\d+|\bMLB-?\d{6,})",
+    re.IGNORECASE,
 )
 
 _NON_PRODUCT_ML_PREFIXES: tuple[str, ...] = (
@@ -219,14 +233,14 @@ def is_valid_store_product_url(url: str) -> bool:
             norm = prefix.rstrip("/")
             if lower_path == norm or lower_path.startswith(f"{norm}/"):
                 return False
-        return True
+        return bool(_AMAZON_PRODUCT_ID_RE.search(path))
 
     if _host_matches(host, "mercadolivre.com.br") or _host_matches(host, "mercadolivre.com"):
         for prefix in _NON_PRODUCT_ML_PREFIXES:
             norm = prefix.rstrip("/")
             if lower_path == norm or lower_path.startswith(f"{norm}/"):
                 return False
-        return True
+        return bool(_ML_PRODUCT_ID_RE.search(path))
 
     return True
 

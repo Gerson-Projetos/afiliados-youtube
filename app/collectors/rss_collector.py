@@ -16,6 +16,7 @@ from app.collectors.base import (
     extract_prices_from_text,
     infer_store_from_title,
     infer_store_from_url,
+    is_listicle_or_guide_title,
     parse_price_value,
 )
 from app.collectors.url_resolver import extract_and_resolve_store_url
@@ -101,6 +102,13 @@ class RSSCollector(BaseCollector):
         if not raw_title:
             return None
 
+        if is_listicle_or_guide_title(raw_title):
+            logger.info(
+                "Skipping RSS entry that is a multi-product listicle, buying guide, or roundup",
+                extra={"source": self.name, "title": raw_title[:120]},
+            )
+            return None
+
         html_chunks: list[str] = []
         if entry.get("summary"):
             html_chunks.append(str(entry["summary"]))
@@ -117,7 +125,7 @@ class RSSCollector(BaseCollector):
         price = parse_price_value(entry.get("price") or entry.get("g_price"))
         old_price = parse_price_value(entry.get("old_price") or entry.get("regular_price"))
         if price is None:
-            extracted_price, extracted_old = extract_prices_from_text(full_text)
+            extracted_price, extracted_old = extract_prices_from_text(full_text, title=raw_title)
             price = extracted_price
             if old_price is None:
                 old_price = extracted_old

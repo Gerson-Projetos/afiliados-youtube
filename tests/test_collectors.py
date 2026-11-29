@@ -424,3 +424,59 @@ async def test_rss_collector_resolves_tecno_click_refresh_header_to_mercadolivre
     assert offers[0].original_url == "https://www.mercadolivre.com.br/air-fryer-oven-12l/p/MLB66090322"
     assert offers[0].price == 499.90
     assert offers[0].old_price == 799.90
+
+
+def test_extract_prices_ignores_savings_discounts_installments_and_ceilings() -> None:
+    from app.collectors.base import extract_prices_from_text, is_listicle_or_guide_title
+
+    # Case 1: Odyssey G40 ("menos de R$ 1.000", "desaba para apenas R$ 939,11", "faixa dos R$ 1.400,00", "economia direta ... de cerca de R$ 460,89")
+    title1 = "Velocidade para o competitivo: Samsung Odyssey G40 saindo por menos de R$ 1.000"
+    text1 = (
+        f"{title1} Utilizando o cupom MELITURBO e realizando o pagamento via PIX, o preço do Odyssey G40 27\" "
+        "desaba para apenas R$ 939,11. Como esse monitor é normalmente comercializado na faixa dos R$ 1.400,00, "
+        "a economia direta para o seu bolso é de cerca de R$ 460,89, o que se traduz em um grande desconto de quase 33%!"
+    )
+    price1, old1 = extract_prices_from_text(text1, title=title1)
+    assert price1 == 939.11
+    assert old1 == 1400.00
+
+    # Case 2: AOC AGON G50 ("por R$ 561", "preço original do produto é R$ 749, mas a plataforma aplicou um desconto direto de R$ 128")
+    title2 = "Monitor AOC AGON G50 de 144Hz atinge menor preço histórico por R$ 561"
+    text2 = (
+        f"{title2} O Mercado Livre derrubou o preço do Monitor Gamer AOC AGON G50 para o seu menor valor histórico: "
+        "apenas R$ 561,00. O preço original do produto é R$ 749, mas a plataforma aplicou um desconto direto de R$ 128. "
+        "Encontrar um monitor por menos de R$ 570 é raro."
+    )
+    price2, old2 = extract_prices_from_text(text2, title=title2)
+    assert price2 == 561.00
+    assert old2 == 749.00
+
+    # Case 3: Acer Nitro V16 ("para apenas R$ 6.756,64 no Pix", "em comparação aos R$ 9.399", "economizando mais de R$ 2.600")
+    title3 = "Amazon derruba preço do notebook gamer Acer Nitro V16 com RTX 5060 em 28%"
+    text3 = (
+        f"{title3} A Black Friday derrubou o preço do modelo para apenas R$ 6.756,64 no Pix com frete grátis. "
+        "O desconto chega a 28% em comparação aos R$ 9.399 cobrados na loja oficial da Acer e representa quase 13% "
+        "de economia frente aos R$ 7.739 praticados em outros e-commerces. Economizando mais de R$ 2.600 em relação ao valor oficial."
+    )
+    price3, old3 = extract_prices_from_text(text3, title=title3)
+    assert price3 == 6756.64
+    assert old3 == 9399.00
+
+    # Case 4: Air Fryer with installments ("7x de R$ 53,90")
+    title4 = "Air Fryer Oven Philco 12L cai de preço e sai em 7x sem juros na Amazon"
+    text4 = (
+        f"{title4} Normalmente vendida por R$ 399,00, a fritadeira aparece agora na Amazon por R$ 377,30 "
+        "— parcelamento em 7x de R$ 53,90 e frete grátis."
+    )
+    price4, old4 = extract_prices_from_text(text4, title=title4)
+    assert price4 == 377.30
+    assert old4 == 399.00
+
+    # Case 5: Listicle / guide detection
+    assert is_listicle_or_guide_title("3 melhores placas de vídeo para jogar em 4K (UHD) para comprar em 2026") is True
+    assert is_listicle_or_guide_title("Começou! Seleção especial com os melhores descontos da Mega Oferta da Amazon") is True
+    assert is_listicle_or_guide_title("5 melhores notebooks até R$ 6.000 que valem a pena comprar em 2026") is True
+    assert is_listicle_or_guide_title("Cupons da Black Friday no Mercado Livre: como usar e economizar até 30% OFF") is True
+    assert is_listicle_or_guide_title(title1) is False
+    assert is_listicle_or_guide_title(title2) is False
+    assert is_listicle_or_guide_title(title3) is False
