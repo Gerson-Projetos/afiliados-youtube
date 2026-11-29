@@ -1,11 +1,33 @@
 {
   "sources": [
     {
-      "name": "canaltech_rss",
-      "type": "rss",
-      "url": "https://canaltech.com.br/rss/",
+      "name": "promobit_ofertas_api",
+      "type": "json_api",
+      "url": "https://api.promobit.com.br/offers",
       "enabled": true,
-      "max_items": 25
+      "method": "GET",
+      "items_path": "offers",
+      "price_in_cents": false,
+      "base_url": "https://www.promobit.com.br/Redirect/to/",
+      "image_base_url": "https://i.promobit.com.br/268/",
+      "mapping": {
+        "title": "offer_title",
+        "url": "offer_id",
+        "price": "offer_price",
+        "old_price": "offer_old_price",
+        "store": "store_name",
+        "coupon": "offer_coupon",
+        "image_url": "offer_photo",
+        "category": "category_name"
+      },
+      "max_items": 45
+    },
+    {
+      "name": "tecnoblog_rss",
+      "type": "rss",
+      "url": "https://tecnoblog.net/feed/",
+      "enabled": true,
+      "max_items": 30
     },
     {
       "name": "canaltech_hardware_rss",
@@ -13,6 +35,13 @@
       "url": "https://canaltech.com.br/rss/hardware/",
       "enabled": true,
       "max_items": 20
+    },
+    {
+      "name": "canaltech_notebook_rss",
+      "type": "rss",
+      "url": "https://canaltech.com.br/rss/notebook/",
+      "enabled": true,
+      "max_items": 15
     },
     {
       "name": "canaltech_eletro_casa_rss",
@@ -29,17 +58,24 @@
       "max_items": 15
     },
     {
-      "name": "tecnoblog_rss",
+      "name": "canaltech_rss",
       "type": "rss",
-      "url": "https://tecnoblog.net/feed/",
+      "url": "https://canaltech.com.br/rss/",
       "enabled": true,
       "max_items": 25
+    },
+    {
+      "name": "escolhasegura_rss",
+      "type": "rss",
+      "url": "https://www.escolhasegura.com.br/feed/",
+      "enabled": true,
+      "max_items": 15
     },
     {
       "name": "mundoconectado_ofertas_rss",
       "type": "rss",
       "url": "https://www.mundoconectado.com.br/tag/ofertas/feed/",
-      "enabled": true,
+      "enabled": false,
       "max_items": 15
     },
     {
@@ -54,30 +90,6 @@
       "type": "rss",
       "url": "https://www.adrenaline.com.br/tag/ofertas/feed/",
       "enabled": false,
-      "max_items": 20
-    },
-    {
-      "name": "exemplo_json_api_hardware",
-      "type": "json_api",
-      "url": "https://api.exemplo-ofertas.com.br/v1/deals",
-      "enabled": false,
-      "method": "GET",
-      "params": {
-        "category": "hardware",
-        "limit": 20
-      },
-      "items_path": "data.offers",
-      "price_in_cents": false,
-      "mapping": {
-        "title": "title",
-        "url": "product_url",
-        "price": "price.current",
-        "old_price": "price.previous",
-        "store": "merchant.name",
-        "coupon": "coupon_code",
-        "image_url": "thumbnail",
-        "category": "category_name"
-      },
       "max_items": 20
     }
   ]

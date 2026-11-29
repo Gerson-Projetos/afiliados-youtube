@@ -159,6 +159,7 @@ class SourceConfig(BaseModel):
     mapping: dict[str, str] = Field(default_factory=dict)
     price_in_cents: bool = False
     base_url: str | None = None
+    image_base_url: str | None = None
     max_items: int | None = None
     timeout: float | None = None
 

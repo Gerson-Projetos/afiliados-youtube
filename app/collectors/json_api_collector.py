@@ -12,9 +12,11 @@ from app.collectors.base import (
     build_realistic_headers,
     extract_coupon_from_text,
     infer_store_from_url,
+    is_listicle_or_guide_title,
     parse_price_value,
 )
 from app.collectors.url_resolver import extract_and_resolve_store_url
+from app.services.affiliate import is_allowed_store_url
 
 logger = logging.getLogger(__name__)
 
@@ -129,11 +131,23 @@ class JsonApiCollector(BaseCollector):
         if not title or not url:
             return None
 
+        if is_listicle_or_guide_title(title):
+            return None
+
+        # Fast pre-filter when the JSON item explicitly reports a store domain (e.g. Promobit store_domain)
+        raw_store_domain = item.get("store_domain")
+        if isinstance(raw_store_domain, str) and raw_store_domain.strip():
+            candidate_host = raw_store_domain.strip().lower()
+            if not candidate_host.startswith(("http://", "https://")):
+                candidate_host = f"https://{candidate_host}"
+            if not is_allowed_store_url(candidate_host, self.allowed_store_domains):
+                return None
+
         if self.source.base_url and not url.startswith(("http://", "https://")):
-            url = urljoin(self.source.base_url, url)
+            url = urljoin(self.source.base_url.rstrip("/") + "/", url.lstrip("/"))
 
         price = parse_price_value(raw_price, price_in_cents=self.source.price_in_cents)
-        if price is None or price <= 0:
+        if price is None or price <= 0.5:
             return None
 
         resolved_store_url = await extract_and_resolve_store_url(
@@ -152,7 +166,7 @@ class JsonApiCollector(BaseCollector):
 
         raw_old_price = _extract_dot_path(item, mapping.get("old_price"))
         old_price = parse_price_value(raw_old_price, price_in_cents=self.source.price_in_cents)
-        if old_price is not None and old_price <= price:
+        if old_price is not None and (old_price <= price or old_price <= 0.5):
             old_price = None
 
         raw_store = _extract_dot_path(item, mapping.get("store"))
@@ -165,13 +179,15 @@ class JsonApiCollector(BaseCollector):
 
         raw_coupon = _extract_dot_path(item, mapping.get("coupon"))
         coupon = str(raw_coupon).strip().upper() if raw_coupon else extract_coupon_from_text(title)
-        if coupon == "":
+        if coupon == "" or (coupon and coupon.lower() in {"null", "none"}):
             coupon = None
 
         raw_image = _extract_dot_path(item, mapping.get("image_url"))
         image_url = str(raw_image).strip() if raw_image else None
-        if image_url and self.source.base_url and not image_url.startswith(("http://", "https://")):
-            image_url = urljoin(self.source.base_url, image_url)
+        if image_url and not image_url.startswith(("http://", "https://")):
+            img_base = self.source.image_base_url or self.source.base_url
+            if img_base:
+                image_url = urljoin(img_base.rstrip("/") + "/", image_url.lstrip("/"))
 
         raw_category = _extract_dot_path(item, mapping.get("category"))
         category = str(raw_category).strip() if raw_category else None
