@@ -114,6 +114,16 @@ class RSSCollector(BaseCollector):
             )
             return None
 
+        # If the title explicitly announces a non-whitelisted store (e.g. "no KaBuM!", "na Magalu", "no AliExpress"),
+        # skip immediately before fetching any pages so we never accidentally match a secondary link.
+        title_store = infer_store_from_title(raw_title)
+        if title_store and title_store not in {"Amazon", "Mercado Livre"}:
+            logger.info(
+                "Skipping RSS entry explicitly targeting non-whitelisted store in title",
+                extra={"source": self.name, "title": raw_title[:120], "title_store": title_store},
+            )
+            return None
+
         html_chunks: list[str] = []
         if entry.get("summary"):
             html_chunks.append(str(entry["summary"]))

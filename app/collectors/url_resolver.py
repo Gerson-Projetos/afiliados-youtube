@@ -185,12 +185,16 @@ _IGNORED_AGGREGATOR_PATHS: tuple[str, ...] = (
     "/grupos-de-oferta",
     "/grupos",
     "/lojas",
+    "/loja",
     "/marcas",
+    "/marca",
     "/busca",
     "/search",
     "/sobre",
     "/contato",
     "/privacidade",
+    "/programa-de-integridade",
+    "/perguntas-frequentes",
     "/termos",
 )
 
@@ -721,8 +725,13 @@ async def _fetch_and_extract_from_html_page(
     article_cta_links = extract_candidate_cta_links_from_soup(
         article_soup, page_url=final_page_url, max_candidates=6
     )
+    on_intermediate_page = _is_intermediate_deal_page(final_page_url)
     for cta_url in article_cta_links:
         if _is_intermediate_deal_page(cta_url):
+            # Never hop from one intermediate deal page (ofertas.canaltech.com.br/<product-A>)
+            # to another intermediate deal page (related/recommended <product-B> in the sidebar)!
+            if on_intermediate_page:
+                continue
             # Follow intermediate offer page (e.g. Canaltech article -> ofertas.canaltech.com.br -> canalte.ch -> store)
             nested_resolved = await _fetch_and_extract_from_html_page(
                 cta_url,
@@ -748,6 +757,11 @@ async def _fetch_and_extract_from_html_page(
         )
         if resolved:
             return resolved
+        # If we are already on a specific product's intermediate deal page and its primary outbound
+        # redirector (e.g. canalte.ch/op2/...) pointed to a non-whitelisted store (such as KaBuM! or Magalu),
+        # stop immediately so we never fall back to related products on the page.
+        if on_intermediate_page:
+            return None
 
     return None
 
@@ -822,8 +836,10 @@ async def extract_and_resolve_store_url(
         rss_soup, page_url=entry_url, max_candidates=3
     )
     visited: set[str] = set()
+    attempted_intermediate_deal = False
     for cta_url in rss_cta_links:
         if _is_intermediate_deal_page(cta_url):
+            attempted_intermediate_deal = True
             resolved = await _fetch_and_extract_from_html_page(
                 cta_url,
                 client,
@@ -847,6 +863,12 @@ async def extract_and_resolve_store_url(
             )
         if resolved:
             return resolved
+
+    # If the RSS entry already pointed to a specific intermediate deal page (e.g. ofertas.canaltech.com.br/<slug>)
+    # and that deal resolved to a non-whitelisted store (e.g. KaBuM!, Magalu, Acer), do NOT fetch the news
+    # article page to scrape unrelated sidebar/recommended product links.
+    if attempted_intermediate_deal:
+        return None
 
     # 4. Fetch aggregator/news article page (with 2-hop support for intermediate deal pages)
     return await _fetch_and_extract_from_html_page(

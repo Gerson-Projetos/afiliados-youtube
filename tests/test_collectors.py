@@ -426,6 +426,66 @@ async def test_rss_collector_resolves_tecno_click_refresh_header_to_mercadolivre
     assert offers[0].old_price == 799.90
 
 
+@pytest.mark.asyncio
+async def test_rss_collector_never_bleeds_into_related_offers_when_main_deal_is_disallowed_store() -> None:
+    """When an offer is on KaBuM! (disallowed), the resolver must NOT hop to related Mercado Livre/Amazon cards on ofertas.canaltech.com.br."""
+    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <title>Canaltech Hardware</title>
+        <item>
+          <title>Processador Intel Core Ultra 5 225F pelo troco do pão em promoção</title>
+          <link>https://canaltech.com.br/hardware/processador-intel-core-ultra-5-225f-promocao/</link>
+          <description><![CDATA[
+            <p>De R$ 1.784,08 por R$ 589,44 no Pix.</p>
+            <a href="https://ofertas.canaltech.com.br/processador-intel-core-ultra-5-225f/?utm_source=ctup">Compre aqui</a>
+          ]]></description>
+        </item>
+      </channel>
+    </rss>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://canaltech.com.br/rss/hardware/":
+            return httpx.Response(200, text=rss_xml, headers={"Content-Type": "application/rss+xml"})
+        if url.startswith("https://ofertas.canaltech.com.br/processador-intel-core-ultra-5-225f/"):
+            # Main CTA goes to KaBuM!, but page also has a related product link on Mercado Livre
+            html = """
+            <html><body><main>
+              <a href="https://canalte.ch/op2/6bqb">Ir para a loja</a>
+              <a href="/camiseta-tech-mercado-livre/">Compre Camiseta Tech no Mercado Livre</a>
+            </main></body></html>
+            """
+            return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+        if url == "https://canalte.ch/op2/6bqb":
+            return httpx.Response(
+                301,
+                headers={"Location": "https://www.kabum.com.br/produto/697000/processador-intel-core-ultra-5-225f"},
+            )
+        if url.startswith("https://ofertas.canaltech.com.br/camiseta-tech-mercado-livre/"):
+            html = '<html><body><main><a href="https://meli.la/camiseta123">Ir para a loja</a></main></body></html>'
+            return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+        if url == "https://meli.la/camiseta123":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://www.mercadolivre.com.br/camiseta-tech/up/MLBU5357309310"},
+            )
+        return httpx.Response(404)
+
+    source = SourceConfig(
+        name="canaltech_hardware_rss",
+        type="rss",
+        url="https://canaltech.com.br/rss/hardware/",
+    )
+    collector = RSSCollector(source)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        offers = await collector.collect(client)
+
+    assert offers == []
+
+
 def test_extract_prices_ignores_savings_discounts_installments_and_ceilings() -> None:
     from app.collectors.base import extract_prices_from_text, is_listicle_or_guide_title
 
